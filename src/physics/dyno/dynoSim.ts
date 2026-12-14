@@ -1,0 +1,1414 @@
+/**
+ * Transient dynamometer simulation: engine dyno (Motorprüfstand) and chassis dyno
+ * (Rollenprüfstand).
+ *
+ * Coupling (cycle-by-cycle): the engine is simulated crank-angle resolved for one
+ * working cycle at the current speed (EngineSim, warm start). Its cycle-mean
+ * effective torque T_e drives the mechanical system, which is integrated with
+ * 1-ms substeps over the cycle duration Δt = 4π/ω together with the brake field lag,
+ * the speed controller and the thermal model. Within one cycle the engine speed is
+ * held constant for the gas exchange; the resulting error is of the order of the
+ * cyclic irregularity (δ < 2 %, computed separately in EngineSim).
+ *
+ * Engine dyno, rigid shaft (Martyr & Plint, "Engine Testing", ch. 9–10):
+ *   (J_e + J_shaft + J_rotor)·α = T_e − T_em − T_drag
+ *   load cell:          T_lc   = T_em + T_drag   (trunnion-mounted brake)
+ *   dyno software:      T_meas = T_lc + J_rotor·α [+ J_shaft·α] [+ J_e·α]   (inertia compensation)
+ *
+ * Chassis dyno: see vehicle.ts for the equations. The dyno measures the traction
+ * force at the roller surface F_x = (J_r·α_r + T_em + T_bearing)/R_r (its own inertia
+ * and bearing losses are known from calibration). Wheel power P_wheel = F_x·v.
+ * After the run the clutch is opened and the vehicle coasts down: the power the
+ * roller delivers back to the wheels is the drag ("Schleppleistung") P_loss(v).
+ * Engine power estimate (MAHA/Bosch method): P_engine ≈ P_wheel(v) + P_loss(v).
+ * The estimate misses the load-dependent tooth-mesh losses (absent while coasting)
+ * and is therefore physically biased low — the simulation shows the true value.
+ *
+ * With an ECU (Phase 4) the engine is driven through the wiring harness
+ * (ecu/harness.ts): the operator input becomes the accelerator pedal, fuel, spark,
+ * throttle and cam phasing come from the ECU, λ is measured by the wide-band sensor.
+ * Additional test modes:
+ *  - load step (Lastsprung): pedal/throttle step at held speed (transient fuelling);
+ *  - map sweep (Kennfeld abfahren): grid of speed × load (throttle or manifold
+ *    pressure, held by a load controller on the pedal), each point settled and
+ *    measured; optional VE autotune: the active fuel table is corrected with the
+ *    measured λ error, VE_neu = VE·λ_ist/λ_soll: every cell gets the mean of the
+ *    corrections of the points around it, weighted with the bilinear lookup weights,
+ *    applied after the sweep (like "VE Analyze" of tuning software);
+ *  - idle / start (Leerlauf/Start): brake open, the ECU idle control holds the speed;
+ *    optional start from cranking speed with the starter motor
+ *    T_St = T_St,0 · (1 − n/n_0)   (series-wound DC motor, linear characteristic;
+ *    Bosch "Autoelektrik/Autoelektronik", Starter), T_St,0 = 120 Nm at the crank
+ *    (ring-gear ratio ≈ 12), n_0 = 450 1/min, disengaged above 650 1/min.
+ */
+import { EngineSim, type EngineResult } from '../engine/engineSim';
+import type { EngineConfig, OperatingPoint, SimSettings } from '../engine/config';
+import { DEFAULT_SETTINGS } from '../engine/config';
+import { interp1 } from '../engine/flow';
+import type { EcuConfig, TableId } from '../ecu/config';
+import { cloneEcu } from '../ecu/config';
+import { EcuHarness } from '../ecu/harness';
+import { COMPONENT_NAMES, DamageModel, type DamageState } from '../engine/damage';
+import type { EcuInfo, EcuSensors } from '../ecu/standalone';
+import { cloneTable, lookup, lookupCells, type EcuTable } from '../ecu/tables';
+import { makeGeometry } from '../engine/geometry';
+import { brakeDrag, DEFAULT_EDDY_BRAKE, DEFAULT_ROLLER_BRAKE, EddyBrake, type EddyBrakeInput } from './brake';
+import { DEFAULT_SPEED_CONTROLLER, SpeedController, type SpeedControllerInput } from './controller';
+import { DEFAULT_THERMAL, ThermalModel, type ThermalInput } from './thermal';
+import {
+  DEFAULT_VEHICLE,
+  dragTorque,
+  drivenAxleLoad,
+  drivetrainEfficiency,
+  rollingResistanceOnRoller,
+  slipFromForce,
+  totalRatio,
+  type RollerInput,
+  type VehicleInput,
+} from './vehicle';
+
+export type DynoType = 'engine' | 'chassis';
+export type DynoMode = 'steady' | 'ramp' | 'inertia' | 'loadstep' | 'mapgrid' | 'idle' | 'manual';
+
+export const MODE_NAMES: Record<DynoMode, string> = {
+  steady: 'Stufentest (stationär, n = konst.)',
+  ramp: 'Rampe (geregelte Beschleunigung)',
+  inertia: 'Trägheitslauf (Bremse offen)',
+  loadstep: 'Lastsprung (n = konst.)',
+  mapgrid: 'Kennfeld abfahren (Raster n × Last)',
+  idle: 'Leerlauf / Motorstart (Bremse offen)',
+  manual: 'Manuell (Fahrhebel + Drehzahlregler)',
+};
+
+/** physical starter motor (see header) */
+export const STARTER = { T0: 120, n0: 450, nOff: 650 };
+
+export interface SparkTable {
+  rpm: number[];
+  /** [°KW BTDC] */
+  advance: number[];
+}
+
+export interface DynoTestInput {
+  mode: DynoMode;
+  /** throttle 0…1 */
+  throttle: number;
+  lambda: number;
+  startRpm: number;
+  endRpm: number;
+  /** ramp rate [1/min per s] */
+  rampRate: number;
+  steadyPoints: number[];
+  /** settling time per steady point [s] */
+  settleTime: number;
+  /** averaging time per steady point [s] */
+  measureTime: number;
+  /** chassis dyno: coast-down after the run to measure the drag losses */
+  coastDown: boolean;
+  /** coast-down end speed [km/h] */
+  coastDownEnd: number;
+  /** load step: throttle/pedal after the step 0…1, step time and run time after the step [s] */
+  stepThrottle: number;
+  stepTime: number;
+  stepHold: number;
+  /** map sweep: speeds [1/min], loads (throttle % or MAP kPa) */
+  gridRpm: number[];
+  gridLoad: number[];
+  gridLoadKind: 'throttle' | 'map';
+  /** map sweep with ECU: correct the active fuel table from the measured λ */
+  autotune: boolean;
+  /** idle: start the engine with the starter from standstill (cranking speed) */
+  idleStart: boolean;
+  /** idle: duration [s] */
+  idleDuration: number;
+  /**
+   * test-bench boost controller (without ECU): target manifold pressure, absolute [kPa];
+   * 0 = wastegate on its spring alone
+   */
+  boostTarget: number;
+}
+
+export interface DynoConfig {
+  type: DynoType;
+  /** engine dyno brake */
+  brake: EddyBrakeInput;
+  /** chassis dyno brake on the roller shaft (its inertia is included in roller.J) */
+  rollerBrake: EddyBrakeInput;
+  controller: SpeedControllerInput;
+  /** engine dyno: coupling shaft inertia [kg m²] */
+  shaftJ: number;
+  roller: RollerInput;
+  vehicle: VehicleInput;
+  thermal: ThermalInput;
+  spark: SparkTable;
+  test: DynoTestInput;
+  inertiaCompensation: { dyno: boolean; engine: boolean };
+  /** engine driven by the ECU (calibration passed separately) */
+  ecu: { enabled: boolean; vbat: number };
+  /** damage model on (components can fail, the run stops at fatal damage) */
+  damage: boolean;
+  /** cycle-to-cycle variation of the combustion (seeded, reproducible) */
+  ccv: boolean;
+  /** seed of the cycle-to-cycle variation */
+  ccvSeed: number;
+}
+
+export function defaultDynoConfig(): DynoConfig {
+  return {
+    type: 'engine',
+    brake: { ...DEFAULT_EDDY_BRAKE },
+    rollerBrake: { ...DEFAULT_ROLLER_BRAKE },
+    controller: { ...DEFAULT_SPEED_CONTROLLER },
+    shaftJ: 0.02,
+    // single large roller per axle incl. flywheel masses: equivalent mass J/R² ≈ 1200 kg
+    roller: { radius: 0.25, J: 75 },
+    vehicle: { ...DEFAULT_VEHICLE, gears: [...DEFAULT_VEHICLE.gears] },
+    thermal: { ...DEFAULT_THERMAL },
+    // full-load MBT (λ = 0.9) of the default engine, from findMBT, rounded to 1°
+    spark: { rpm: [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000], advance: [5, 18, 23, 21, 21, 25, 25, 25] },
+    test: {
+      mode: 'ramp',
+      throttle: 1,
+      lambda: 0.9,
+      startRpm: 2000,
+      endRpm: 7500,
+      rampRate: 400,
+      steadyPoints: [2000, 3000, 4000, 5000, 6000, 7000],
+      settleTime: 1.5,
+      measureTime: 0.5,
+      coastDown: true,
+      coastDownEnd: 30,
+      stepThrottle: 0.6,
+      stepTime: 1,
+      stepHold: 2,
+      gridRpm: [1500, 2500, 3500, 4500, 5500],
+      gridLoad: [30, 50, 70, 90],
+      gridLoadKind: 'map',
+      autotune: true,
+      idleStart: false,
+      idleDuration: 10,
+      boostTarget: 0,
+    },
+    inertiaCompensation: { dyno: true, engine: false },
+    ecu: { enabled: false, vbat: 14 },
+    damage: true,
+    ccv: false,
+    ccvSeed: 1,
+  };
+}
+
+/* ---------------- logger channels ---------------- */
+
+export const DYNO_CHANNELS = [
+  { key: 't', label: 'Zeit', unit: 's' },
+  { key: 'phase', label: 'Phase (0 Stab., 1 Lauf, 2 Messen, 3 Auslauf)', unit: '-' },
+  { key: 'rpm', label: 'Drehzahl (gemessen)', unit: '1/min' },
+  { key: 'rpmTrue', label: 'Drehzahl Motor (wahr)', unit: '1/min' },
+  { key: 'rpmSet', label: 'Drehzahl Sollwert', unit: '1/min' },
+  { key: 'alpha', label: 'Drehzahlgradient', unit: '1/min/s' },
+  { key: 'throttle', label: 'Drosselklappe', unit: '%' },
+  { key: 'spark', label: 'Zündwinkel', unit: '°v.OT' },
+  { key: 'lambda', label: 'Lambda (Breitband)', unit: '-' },
+  { key: 'torqueLC', label: 'Moment Kraftmessdose', unit: 'Nm' },
+  { key: 'torqueMeas', label: 'Moment gemessen (kompensiert)', unit: 'Nm' },
+  { key: 'powerMeas', label: 'Leistung gemessen', unit: 'kW' },
+  { key: 'torqueTrue', label: 'Motormoment Simulation (ohne Trägheit)', unit: 'Nm' },
+  { key: 'powerTrue', label: 'Motorleistung Simulation (ohne Trägheit)', unit: 'kW' },
+  { key: 'brake', label: 'Bremsenerregung', unit: '%' },
+  { key: 'map', label: 'Saugrohrdruck', unit: 'bar' },
+  { key: 'pExh', label: 'Abgasgegendruck', unit: 'bar' },
+  { key: 'egt', label: 'Abgastemperatur Krümmer', unit: '°C' },
+  { key: 'egtValve', label: 'Abgastemperatur Auslassventil', unit: '°C' },
+  { key: 'airFlow', label: 'Luftmassenstrom', unit: 'kg/h' },
+  { key: 'fuelFlow', label: 'Kraftstoffmassenstrom', unit: 'kg/h' },
+  { key: 'bsfc', label: 'spez. Verbrauch', unit: 'g/kWh' },
+  { key: 'volEff', label: 'Liefergrad', unit: '-' },
+  { key: 'pMax', label: 'Spitzendruck', unit: 'bar' },
+  { key: 'coolant', label: 'Kühlmitteltemperatur', unit: '°C' },
+  { key: 'oil', label: 'Öltemperatur', unit: '°C' },
+  { key: 'cooling', label: 'Kühlung (Ventil / Thermostat)', unit: '%' },
+  { key: 'speed', label: 'Geschwindigkeit (Rolle)', unit: 'km/h' },
+  { key: 'traction', label: 'Zugkraft an der Rolle', unit: 'N' },
+  { key: 'wheelPower', label: 'Radleistung', unit: 'kW' },
+  { key: 'lossPower', label: 'Schleppleistung (Auslauf)', unit: 'kW' },
+  { key: 'slip', label: 'Reifenschlupf', unit: '%' },
+  { key: 'simFactor', label: 'Sim-Faktor', unit: '×' },
+  { key: 'pedal', label: 'Fahrpedal', unit: '%' },
+  { key: 'lambdaTarget', label: 'Lambda-Soll (ECU)', unit: '-' },
+  { key: 'stft', label: 'Lambdaregelung STFT', unit: '%' },
+  { key: 'ltft', label: 'Adaption LTFT', unit: '%' },
+  { key: 've', label: 'VE aus Kennfeld', unit: '%' },
+  { key: 'airEcu', label: 'Luftmasse ECU-Modell', unit: 'mg/Zyl' },
+  { key: 'airTrue', label: 'Luftmasse tatsächlich', unit: 'mg/Zyl' },
+  { key: 'chargeTemp', label: 'Ladungstemperatur (ECU)', unit: '°C' },
+  { key: 'fuelDesired', label: 'Kraftstoff Soll', unit: 'mg/Zyl' },
+  { key: 'fuelInjected', label: 'Kraftstoff eingespritzt (Hardware)', unit: 'mg/Zyl' },
+  { key: 'pw', label: 'Einspritzzeit', unit: 'ms' },
+  { key: 'duty', label: 'Injektor-Tastverhältnis', unit: '%' },
+  { key: 'deadTime', label: 'Totzeit (ECU)', unit: 'ms' },
+  { key: 'warmup', label: 'Warmlauffaktor', unit: '%' },
+  { key: 'afterStart', label: 'Nachstartanreicherung', unit: '%' },
+  { key: 'accel', label: 'Beschleunigungsanreicherung', unit: '%' },
+  { key: 'film', label: 'Wandfilm (Motor, je Zyl.)', unit: 'mg' },
+  { key: 'sparkBase', label: 'Zündwinkel Basis', unit: '°v.OT' },
+  { key: 'sparkCorr', label: 'Zündkorrekturen gesamt', unit: '°' },
+  { key: 'idleTarget', label: 'Leerlauf-Solldrehzahl', unit: '1/min' },
+  { key: 'idleThrottle', label: 'Leerlauf-DK-Anteil', unit: '%' },
+  { key: 'cut', label: 'Abschaltung (Begrenzer/Schub)', unit: '%' },
+  { key: 'limiter', label: 'Begrenzer (0 aus, 1 weich, 2 hart, 3 Launch, 4 Flat)', unit: '-' },
+  { key: 'closedLoop', label: 'Lambdaregelung aktiv', unit: '-' },
+  { key: 'overrunCut', label: 'Schubabschaltung', unit: '-' },
+  { key: 'misfires', label: 'Zylinder ohne Verbrennung', unit: '-' },
+  { key: 'vvtIntake', label: 'Einlassnocke (Ist)', unit: '°KW' },
+  { key: 'fan', label: 'Kühlerlüfter', unit: '-' },
+  { key: 'boost', label: 'Ladedruck (rel., vor Drosselklappe)', unit: 'bar' },
+  { key: 'boostTarget', label: 'Ladedruck-Soll (abs.)', unit: 'bar' },
+  { key: 'iatPre', label: 'Ladelufttemp. vor LLK', unit: '°C' },
+  { key: 'iatPost', label: 'Ladelufttemp. nach LLK', unit: '°C' },
+  { key: 'icCore', label: 'LLK-Netz Temperatur', unit: '°C' },
+  { key: 'turboRpm', label: 'Turbodrehzahl', unit: '1/min' },
+  { key: 'turboRpm2', label: 'Turbodrehzahl Lader 2', unit: '1/min' },
+  { key: 'surgeMargin', label: 'Pumpgrenzabstand', unit: '%' },
+  { key: 'wgDuty', label: 'WG-Tastverhältnis / VTG-Stellung (ECU)', unit: '%' },
+  { key: 'wgPos', label: 'Wastegate-Öffnung', unit: '%' },
+  { key: 'pTurbineIn', label: 'Druck vor Turbine', unit: 'bar' },
+  { key: 'tTurbineIn', label: 'Temperatur vor Turbine', unit: '°C' },
+  { key: 'scPower', label: 'Kompressor-Antriebsleistung', unit: 'kW' },
+  { key: 'bov', label: 'Schubumluftventil offen', unit: '-' },
+  { key: 'antiLag', label: 'Anti-Lag aktiv', unit: '-' },
+  { key: 'mapo', label: 'Klopfintensität MAPO (max.)', unit: 'bar' },
+  { key: 'knockCyl', label: 'klopfende Zylinder', unit: '-' },
+  { key: 'kr1', label: 'Klopfrücknahme Zyl. 1', unit: '°' },
+  { key: 'kr2', label: 'Klopfrücknahme Zyl. 2', unit: '°' },
+  { key: 'kr3', label: 'Klopfrücknahme Zyl. 3', unit: '°' },
+  { key: 'kr4', label: 'Klopfrücknahme Zyl. 4', unit: '°' },
+  { key: 'kr5', label: 'Klopfrücknahme Zyl. 5', unit: '°' },
+  { key: 'kr6', label: 'Klopfrücknahme Zyl. 6', unit: '°' },
+  { key: 'kr7', label: 'Klopfrücknahme Zyl. 7', unit: '°' },
+  { key: 'kr8', label: 'Klopfrücknahme Zyl. 8', unit: '°' },
+  { key: 'oilPressure', label: 'Öldruck', unit: 'bar' },
+  { key: 'pistonTemp', label: 'Kolbentemperatur (max.)', unit: '°C' },
+  { key: 'valveTemp', label: 'Auslassventil-Temperatur (max.)', unit: '°C' },
+] as const;
+
+export type DynoChannel = (typeof DYNO_CHANNELS)[number]['key'];
+export type DynoSample = Record<DynoChannel, number>;
+
+export interface DynoPoint {
+  /** engine speed as the dyno reports it [1/min] */
+  rpm: number;
+  /** measured engine torque (engine dyno) or engine torque estimate (chassis) [Nm] */
+  torque: number;
+  /** [W] */
+  power: number;
+  /** effective engine torque of the simulated cycle (before the inertia of the engine) [Nm] */
+  torqueTrue: number;
+  powerTrue: number;
+  /** chassis only [W] */
+  wheelPower: number;
+  lossPower: number;
+  /** fuel per cycle per litre swept volume [mg/(l·cycle)] (for the CI correction) */
+  q: number;
+  speed: number;
+}
+
+/** one measured point of a map sweep */
+export interface GridPoint {
+  rpm: number;
+  /** load set point (throttle % or MAP kPa) */
+  load: number;
+  reached: boolean;
+  map: number;
+  throttle: number;
+  lambda: number;
+  lambdaTarget: number;
+  torque: number;
+  power: number;
+  bsfc: number;
+  egt: number;
+  spark: number;
+  /** air per cylinder: ECU model and true [mg] */
+  airEcu: number;
+  airTrue: number;
+  /** autotune correction factor applied (λ_ist/λ_soll) */
+  correction: number;
+}
+
+export interface DynoRunResult {
+  type: DynoType;
+  mode: DynoMode;
+  engineName: string;
+  displacement: number;
+  ignition: 'si' | 'ci';
+  ambient: { p: number; T: number; rh: number };
+  gear: number;
+  vehicleName: string;
+  samples: Record<DynoChannel, number[]>;
+  points: DynoPoint[];
+  coast: { speed: number[]; loss: number[] } | null;
+  aborted: boolean;
+  message: string;
+  /** operator hints (e.g. ramp too steep for the engine) */
+  warnings: string[];
+  /** energy bookkeeping (chassis): engine work = losses + brake + ΔE_kin, relative residual */
+  energyClosure: number;
+  simSeconds: number;
+  wallSeconds: number;
+  /** map sweep points */
+  grid: GridPoint[];
+  /** ECU state after the run: learned LTFT and the autotuned table (if any) */
+  ecu: { ltft: EcuTable; tunedId: TableId | null; tuned: EcuTable | null; hits: number[] | null } | null;
+  /** damage state at the end of the run (post-mortem), null with the damage model off */
+  damage: DamageState | null;
+}
+
+/** ECU snapshot for the live display ("what did the ECU do and why") */
+export interface EcuLive {
+  info: EcuInfo;
+  sensors: EcuSensors;
+  /** spark per cylinder [°v.OT] */
+  spark: number[];
+  /** pulse width per cylinder [ms] */
+  pw: number[];
+}
+
+export interface ManualControl {
+  throttle?: number;
+  rpmSet?: number;
+  speedControl?: boolean;
+  launch?: boolean;
+  clutch?: boolean;
+}
+
+type Phase = 'stabilize' | 'run' | 'coast' | 'done';
+const PHASE_CODE: Record<Phase, number> = { stabilize: 0, run: 1, coast: 3, done: 4 };
+const W = Math.PI / 30;
+
+export class DynoSim {
+  readonly sim: EngineSim;
+  readonly brake: EddyBrake;
+  /** parameters of the active brake (engine dyno or roller) */
+  readonly brakeP: EddyBrakeInput;
+  readonly ctrl: SpeedController;
+  readonly thermal: ThermalModel;
+  readonly samples: Record<DynoChannel, number[]>;
+  private phase: Phase = 'stabilize';
+  private t = 0;
+  private tPhase = 0;
+  /** engine-dyno shaft speed or chassis roller speed [rad/s] */
+  private omega = 0;
+  private omegaSet = 0;
+  private alphaSet = 0;
+  private slip = 0;
+  private ratioMeasured = 1;
+  private throttle: number;
+  private speedControl = true;
+  private steadyIdx = 0;
+  private steadyAcc: { n: number; sums: Partial<Record<DynoChannel, number>> } = { n: 0, sums: {} };
+  private steadyPts: DynoPoint[] = [];
+  private coast: { speed: number[]; loss: number[] } = { speed: [], loss: [] };
+  private lastTin = 1;
+  private aborted = false;
+  private message = '';
+  private wallStart = 0;
+  private wallUsed = 0;
+  private energy = { engine: 0, losses: 0, brake: 0, ke0: 0 };
+  readonly Je: number;
+  readonly Vd: number;
+  private readonly i: number;
+  private readonly eta: number;
+  private readonly Fz: number;
+  private readonly frr: number;
+  /** last engine cycle (for the UI: indicator diagrams of the running engine) */
+  last: EngineResult | null = null;
+  readonly cfg: EngineConfig;
+  readonly dyno: DynoConfig;
+  readonly op: OperatingPoint;
+  /** ECU and wiring harness (null: ideal test-bench fuelling with the spark table) */
+  readonly harness: EcuHarness | null = null;
+  private launch = false;
+  private clutch = false;
+  private lastDt = 0.04;
+  private starterOn = false;
+  private gridIdx = 0;
+  private gridPts: GridPoint[] = [];
+  private gridAcc = { n: 0, lam: 0, lamT: 0, map: 0, thr: 0, T: 0, P: 0, fuel: 0, egt: 0, spark: 0, airE: 0, airT: 0, rpm: 0, axis: {} as Record<string, number> };
+  private tunedId: TableId | null = null;
+  private hits: number[] | null = null;
+  /** Σ weight·(λ/λ_target) per cell of the tuned table */
+  private corrSum: number[] | null = null;
+  /** damage model (null: off) */
+  readonly damage: DamageModel | null = null;
+
+  /**
+   * @param damage damage state of the engine from earlier runs (the engine keeps its
+   *   damage until the user resets it)
+   */
+  constructor(cfg: EngineConfig, dyno: DynoConfig, op: OperatingPoint, settings: SimSettings = DEFAULT_SETTINGS, ecu?: EcuConfig, damage?: DamageState | null) {
+    this.cfg = cfg;
+    this.dyno = dyno;
+    this.op = { ...op, boostTarget: dyno.ecu.enabled && ecu ? null : dyno.test.boostTarget > 0 ? dyno.test.boostTarget * 1000 - op.ambient.p : null };
+    if (dyno.damage) this.damage = new DamageModel(cfg, damage ?? undefined);
+    const T = dyno.test;
+    // idle test: driver's foot off the pedal, the idle controller holds the speed
+    this.throttle = T.mode === 'idle' ? 0 : T.throttle;
+    if (dyno.ecu.enabled && ecu) {
+      const e = cloneEcu(ecu);
+      if (T.mode === 'mapgrid' && T.autotune) {
+        // autotune measures the open-loop error of the fuel table
+        e.closedLoop.enabled = false;
+        e.closedLoop.ltft = false;
+        this.tunedId = e.fuelMode === 'speedDensity' ? 've' : e.fuelMode === 'alphaN' ? 'veAlphaN' : 'mafCal';
+        this.hits = new Array(e.tables[this.tunedId].z.length).fill(0);
+        this.corrSum = new Array(e.tables[this.tunedId].z.length).fill(0);
+      }
+      const starting = T.mode === 'idle' && T.idleStart;
+      this.harness = new EcuHarness(e, !starting, T.throttle);
+    }
+    this.Je = cfg.masses.crankJ + cfg.masses.flywheelJ;
+    this.Vd = makeGeometry(cfg.geometry).Vd * cfg.layout.cylinders.length;
+    const v = dyno.vehicle;
+    this.i = totalRatio(v);
+    this.eta = drivetrainEfficiency(v);
+    this.Fz = drivenAxleLoad(v);
+    this.frr = rollingResistanceOnRoller(v, dyno.roller.radius);
+    this.brakeP = dyno.type === 'chassis' ? dyno.rollerBrake : dyno.brake;
+    this.brake = new EddyBrake(this.brakeP);
+    this.ctrl = new SpeedController(dyno.controller, this.inertiaAtShaft(), this.brakeP.tau);
+    this.thermal = new ThermalModel(dyno.thermal);
+    this.samples = Object.fromEntries(DYNO_CHANNELS.map((c) => [c.key, [] as number[]])) as unknown as Record<DynoChannel, number[]>;
+    const rpm0 =
+      T.mode === 'steady'
+        ? T.steadyPoints[0] ?? T.startRpm
+        : T.mode === 'mapgrid'
+          ? T.gridRpm[0] ?? T.startRpm
+          : T.mode === 'idle'
+            ? T.idleStart
+              ? 200
+              : this.idleGuess()
+            : T.startRpm;
+    this.sim = new EngineSim(cfg, this.engineOp(rpm0), settings);
+    if (this.damage) this.sim.applyDamage(this.damage.s.leaks, this.damage.s.turboSeized);
+    this.omega = this.shaftOmegaFromEngine(rpm0 * W);
+    this.omegaSet = this.omega;
+  }
+
+  /* ---------------- helpers ---------------- */
+
+  private get chassis() {
+    return this.dyno.type === 'chassis';
+  }
+
+  /** total inertia seen by the controlled shaft (engine shaft or roller) [kg m²] */
+  private inertiaAtShaft(): number {
+    const d = this.dyno;
+    if (!this.chassis) return this.Je + d.shaftJ + d.brake.J;
+    const k = d.roller.radius / d.vehicle.wheelRadius;
+    const v = d.vehicle;
+    return d.roller.J + k * k * (v.wheelJ + v.drivelineJ + this.i * this.i * (this.Je + v.inputJ));
+  }
+
+  /** roller (or shaft) speed for a given engine speed */
+  private shaftOmegaFromEngine(we: number): number {
+    if (!this.chassis) return we;
+    return (we / this.i) * (this.dyno.vehicle.wheelRadius / this.dyno.roller.radius) * (1 - this.slip);
+  }
+
+  private wheelFactor(): number {
+    return this.dyno.roller.radius / (this.dyno.vehicle.wheelRadius * (1 - this.slip));
+  }
+
+  private engineOmega(): number {
+    return this.chassis ? this.omega * this.wheelFactor() * this.i : this.omega;
+  }
+
+  sparkAt(rpm: number): number {
+    const s = this.dyno.spark;
+    return interp1(s.rpm, s.advance, rpm);
+  }
+
+  private engineOp(rpm: number): OperatingPoint {
+    const h = this.harness;
+    return {
+      ...this.op,
+      rpm,
+      throttle: h ? h.throttle : this.throttle,
+      lambda: this.dyno.test.lambda,
+      sparkAdvance: this.sparkAt(rpm),
+      vva: h ? { ...h.vva } : this.op.vva,
+    };
+  }
+
+  /** idle speed target of the ECU at the initial coolant temperature */
+  private idleGuess(): number {
+    const h = this.harness;
+    if (!h) return 900;
+    return lookup(h.ecu.cfg.tables.idleTarget, { clt: this.dyno.thermal.initCoolant - 273.15 });
+  }
+
+  /** throttle the ECU will command for the pedal (feed-forward part, no idle PI) */
+  private ecuThrottleGuess(rpm: number): number {
+    const h = this.harness!;
+    const T = h.ecu.cfg.tables;
+    const inp = { rpm, pedal: this.input * 100, clt: this.thermal.s.Tc - 273.15 };
+    return Math.min(Math.max((lookup(T.pedalMap, inp) + (h.ecu.cfg.idle.enabled ? lookup(T.idleBase, inp) : 0)) / 100, 0.001), 1);
+  }
+
+  /** highest engine speed the test asks for [1/min] */
+  private maxTestRpm(): number {
+    const T = this.dyno.test;
+    if (T.mode === 'steady') return Math.max(...T.steadyPoints, T.startRpm);
+    if (T.mode === 'mapgrid') return Math.max(...T.gridRpm, T.startRpm);
+    if (T.mode === 'loadstep') return T.startRpm;
+    return T.endRpm;
+  }
+
+  private gridList(): { rpm: number; load: number }[] {
+    const T = this.dyno.test;
+    const out: { rpm: number; load: number }[] = [];
+    for (const rpm of T.gridRpm) for (const load of [...T.gridLoad].sort((a, b) => a - b)) out.push({ rpm, load });
+    return out;
+  }
+
+  /** operator input: pedal (with ECU) or throttle (without) */
+  private get input(): number {
+    return this.throttle;
+  }
+
+  private harnessInputs(rpm: number, dt: number) {
+    const d = this.dyno;
+    return {
+      rpm,
+      pedal: this.input,
+      coolant: this.thermal.s.Tc,
+      pAmb: this.op.ambient.p,
+      Tamb: this.op.ambient.T,
+      vbat: d.ecu.vbat,
+      speed: this.chassis ? this.omega * d.roller.radius * 3.6 : 0,
+      launch: this.launch,
+      clutch: this.clutch,
+      dt,
+    };
+  }
+
+  /** set points in engine speed [1/min] → controlled shaft */
+  private setTarget(rpm: number, rpmPerS: number) {
+    const f = this.shaftOmegaFromEngine(1);
+    this.omegaSet = rpm * W * f;
+    this.alphaSet = rpmPerS * W * f;
+  }
+
+  private kineticEnergy(): number {
+    const d = this.dyno;
+    if (!this.chassis) return 0.5 * this.inertiaAtShaft() * this.omega * this.omega;
+    const ww = this.omega * this.wheelFactor();
+    const we = ww * this.i;
+    const v = d.vehicle;
+    const clutchClosed = this.phase !== 'coast';
+    return (
+      0.5 * d.roller.J * this.omega * this.omega +
+      0.5 * (v.wheelJ + v.drivelineJ) * ww * ww +
+      0.5 * (v.inputJ + (clutchClosed ? this.Je : 0)) * we * we
+    );
+  }
+
+  /* ---------------- public control ---------------- */
+
+  /** last ECU computation with all corrections and sensor readings (null without ECU) */
+  get ecuLive(): EcuLive | null {
+    const l = this.harness?.last;
+    return l ? { info: l.out.info, sensors: l.sensors, spark: l.out.spark, pw: l.out.pw.map((x) => x * 1000) } : null;
+  }
+
+  control(c: ManualControl) {
+    if (c.launch !== undefined) this.launch = c.launch;
+    if (c.clutch !== undefined) this.clutch = c.clutch;
+    if (c.throttle !== undefined) this.throttle = Math.min(Math.max(c.throttle, 0), 1);
+    if (c.speedControl !== undefined) this.speedControl = c.speedControl;
+    if (c.rpmSet !== undefined) this.setTarget(c.rpmSet, 0);
+  }
+
+  abort(message = 'abgebrochen') {
+    this.aborted = true;
+    this.message = message;
+    this.phase = 'done';
+  }
+
+  get done() {
+    return this.phase === 'done';
+  }
+
+  get time() {
+    return this.t;
+  }
+
+  /** progress of the test 0…1 (manual mode: 0) */
+  progress(): { fraction: number; text: string } {
+    const T = this.dyno.test;
+    const rpm = this.engineOmega() / W;
+    if (this.phase === 'stabilize') return { fraction: 0, text: 'Stabilisieren' };
+    if (this.phase === 'coast') {
+      const v = this.omega * this.dyno.roller.radius * 3.6;
+      const v0 = this.coast.speed[0] ?? v;
+      const f = v0 > T.coastDownEnd ? (v0 - v) / (v0 - T.coastDownEnd) : 1;
+      return { fraction: 0.8 + 0.2 * Math.min(Math.max(f, 0), 1), text: `Auslauf ${v.toFixed(0)} km/h` };
+    }
+    if (this.phase === 'done') return { fraction: 1, text: this.aborted ? this.message : 'fertig' };
+    const share = this.chassis && T.coastDown ? 0.8 : 1;
+    if (T.mode === 'steady') {
+      const n = Math.max(T.steadyPoints.length, 1);
+      return { fraction: share * (this.steadyIdx / n), text: `Stufe ${this.steadyIdx + 1}/${n}: ${T.steadyPoints[this.steadyIdx] ?? ''} 1/min` };
+    }
+    if (T.mode === 'manual') return { fraction: 0, text: 'Manuell' };
+    if (T.mode === 'loadstep') return { fraction: Math.min(this.tPhase / Math.max(T.stepTime + T.stepHold, 1e-3), 1), text: this.tPhase < T.stepTime ? 'vor dem Sprung' : 'nach dem Sprung' };
+    if (T.mode === 'idle')
+      return { fraction: Math.min(this.tPhase / Math.max(T.idleDuration, 1e-3), 1), text: this.starterOn ? `Anlasser ${rpm.toFixed(0)} 1/min` : `Leerlauf ${rpm.toFixed(0)} 1/min` };
+    if (T.mode === 'mapgrid') {
+      const pts = this.gridList();
+      const c = pts[this.gridIdx];
+      return { fraction: this.gridIdx / Math.max(pts.length, 1), text: c ? `Punkt ${this.gridIdx + 1}/${pts.length}: ${c.rpm} 1/min, ${c.load} ${T.gridLoadKind === 'map' ? 'kPa' : '%'}` : 'fertig' };
+    }
+    const f = (rpm - T.startRpm) / Math.max(T.endRpm - T.startRpm, 1);
+    return { fraction: share * Math.min(Math.max(f, 0), 1), text: `${rpm.toFixed(0)} 1/min` };
+  }
+
+  /** brings the engine to the start speed (periodic steady state, brake holds speed) */
+  prepare(): DynoSample {
+    this.wallStart = now();
+    const rpm0 = this.engineOmega() / W;
+    const T = this.dyno.test;
+    const h = this.harness;
+    this.sim.setPortWallTemp(this.thermal.s.Tc);
+    if (T.mode === 'mapgrid') this.throttle = T.gridLoadKind === 'throttle' ? (T.gridLoad[0] ?? 20) / 100 : 0.15;
+    if (h && T.mode === 'idle' && T.idleStart) {
+      // engine at cranking speed, not yet fired: motored cycles without fuel
+      h.throttle = this.ecuThrottleGuess(rpm0);
+      this.sim.setOperatingPoint(this.engineOp(rpm0));
+      const z = this.sim.nCyl;
+      this.sim.setControl({ fuel: new Array(z).fill(0), injAngle: new Array(z).fill(1), eoi: 60, spark: new Array(z).fill(5), ignite: new Array(z).fill(false) });
+      this.sim.runCycle(false);
+      const r0 = this.sim.runCycle(false);
+      this.last = r0;
+      this.starterOn = true;
+      this.speedControl = false;
+      this.brake.u = 0;
+      this.ctrl.reset(0);
+      this.energy.ke0 = this.kineticEnergy();
+      this.wallUsed += now() - this.wallStart;
+      return this.record(r0, { Tlc: 0, Tmeas: 0, alpha: 0, Tem: 0, Fx: NaN, lossP: NaN });
+    }
+    let r: EngineResult;
+    if (h) {
+      // ideal start state at the ECU's throttle, λ target and base spark, then a few
+      // ECU-driven cycles at held speed (fills the wall films and the sensor filters)
+      h.throttle = this.ecuThrottleGuess(rpm0);
+      const tb = h.ecu.cfg.tables;
+      const guessMap = 60;
+      const inp = { rpm: rpm0, map: guessMap, clt: this.thermal.s.Tc - 273.15 };
+      this.sim.setOperatingPoint({ ...this.engineOp(rpm0), lambda: lookup(tb.lambda, inp), sparkAdvance: lookup(tb.ign, inp) });
+      r = this.sim.runToSteadyState(false);
+      for (let k = 0; k < 10; k++) {
+        h.apply(this.sim, r, this.harnessInputs(rpm0, 120 / rpm0), k === 0);
+        this.sim.setOperatingPoint(this.engineOp(rpm0));
+        r = this.sim.runCycle(false);
+      }
+    } else {
+      this.sim.setOperatingPoint(this.engineOp(rpm0));
+      r = this.sim.runToSteadyState(false);
+    }
+    this.last = r;
+    if (this.chassis) {
+      // steady slip for the traction force at the start speed (fixed-point, converges in a few steps)
+      const we = rpm0 * W;
+      for (let k = 0; k < 6; k++) {
+        this.omega = this.shaftOmegaFromEngine(we);
+        const Fx = (this.roadTorqueAtRoller(r.torque) + brakeDrag(this.brakeP, this.omega)) / this.dyno.roller.radius;
+        this.slip = slipFromForce(this.dyno.vehicle, Fx, this.Fz);
+      }
+      this.omega = this.shaftOmegaFromEngine(we);
+      this.setTarget(rpm0, 0);
+    }
+    // initial brake state: holds the engine torque
+    const T0 = this.chassis ? this.roadTorqueAtRoller(r.torque) : r.torque;
+    const T0em = Math.max(T0 - brakeDrag(this.brakeP, this.omega), 0);
+    this.brake.u = this.brake.command(T0em, this.omega);
+    this.ctrl.reset(T0em);
+    this.ratioMeasured = this.engineOmega() / this.omega;
+    this.energy.ke0 = this.kineticEnergy();
+    this.wallUsed += now() - this.wallStart;
+    const Fx0 = (T0em + brakeDrag(this.brakeP, this.omega)) / this.dyno.roller.radius;
+    return this.record(r, { Tlc: T0, Tmeas: this.chassis ? NaN : T0, alpha: 0, Tem: T0em, Fx: this.chassis ? Fx0 : NaN, lossP: NaN });
+  }
+
+  /** brake torque needed at the roller to hold speed (steady, chassis) */
+  private roadTorqueAtRoller(Te: number): number {
+    const d = this.dyno;
+    const ww = this.omega * this.wheelFactor();
+    const Tax = this.eta * this.i * Te - dragTorque(d.vehicle, ww);
+    const Fx = Tax / d.vehicle.wheelRadius - this.frr * this.Fz;
+    return Math.max(Fx * d.roller.radius - brakeDrag(this.brakeP, this.omega), 0);
+  }
+
+  /* ---------------- one step = one engine cycle (or a coast interval) ---------------- */
+
+  step(): DynoSample | null {
+    if (this.phase === 'done') return null;
+    // cycle-to-cycle variation from the first transient cycle on (the start state is
+    // the mean periodic cycle)
+    if (this.dyno.ccv && !this.ccvOn) {
+      this.sim.setCycleVariation(this.dyno.ccvSeed);
+      this.ccvOn = true;
+    }
+    const w0 = now();
+    const out = this.phase === 'coast' ? this.coastStep() : this.cycleStep();
+    this.wallUsed += now() - w0;
+    return out;
+  }
+
+  private updateSchedule(dt: number) {
+    const T = this.dyno.test;
+    const rpmE = this.engineOmega() / W;
+    this.tPhase += dt;
+    if (this.phase === 'stabilize') {
+      const hold = T.mode === 'manual' || T.mode === 'idle' ? 0 : 1.0;
+      if (this.tPhase >= hold) {
+        this.phase = 'run';
+        this.tPhase = 0;
+        if (T.mode === 'idle') {
+          this.speedControl = false;
+          this.ctrl.reset(0);
+        }
+        // chassis dyno: speed ratio engine/roller determined now, under load (like the
+        // rpm-pickup calibration of a real dyno); later slip changes show up as rpm error
+        if (this.chassis) this.ratioMeasured = this.engineOmega() / this.omega;
+        if (T.mode === 'manual') this.setTarget(rpmE, 0);
+      }
+      return;
+    }
+    if (T.mode === 'ramp') {
+      const target = Math.min(T.startRpm + T.rampRate * this.tPhase, T.endRpm);
+      this.setTarget(target, target < T.endRpm ? T.rampRate : 0);
+      if (rpmE >= T.endRpm - 5) this.finishRun();
+    } else if (T.mode === 'inertia') {
+      this.speedControl = false;
+      if (rpmE >= T.endRpm) this.finishRun();
+    } else if (T.mode === 'loadstep') {
+      this.setTarget(T.startRpm, 0);
+      this.throttle = this.tPhase < T.stepTime ? T.throttle : T.stepThrottle;
+      if (this.tPhase >= T.stepTime + T.stepHold) this.finishRun();
+    } else if (T.mode === 'idle') {
+      this.speedControl = false;
+      if (this.starterOn && (rpmE > STARTER.nOff || this.tPhase > 6)) this.starterOn = false;
+      if (T.idleStart && this.tPhase > 8 && rpmE < 400) this.abort('Motor springt nicht an');
+      if (this.tPhase >= T.idleDuration) this.finishRun();
+    } else if (T.mode === 'mapgrid') {
+      const pts = this.gridList();
+      const cur = pts[this.gridIdx];
+      if (!cur) {
+        this.finishRun();
+        return;
+      }
+      const prevRpm = this.gridIdx > 0 ? pts[this.gridIdx - 1].rpm : cur.rpm;
+      const moveTime = Math.abs(cur.rpm - prevRpm) / 1000;
+      const frac = moveTime > 0 ? Math.min(this.tPhase / moveTime, 1) : 1;
+      this.setTarget(prevRpm + (cur.rpm - prevRpm) * frac, frac < 1 ? Math.sign(cur.rpm - prevRpm) * 1000 : 0);
+      if (T.gridLoadKind === 'throttle') this.throttle = cur.load / 100;
+      if (this.tPhase >= moveTime + T.settleTime + T.measureTime) {
+        this.closeGridPoint(cur);
+        this.gridIdx++;
+        this.tPhase = 0;
+        if (this.gridIdx >= pts.length) this.finishRun();
+      }
+    } else if (T.mode === 'steady') {
+      const pts = T.steadyPoints;
+      const local = this.tPhase;
+      const target = pts[this.steadyIdx];
+      const prevRpm = this.steadyIdx > 0 ? pts[this.steadyIdx - 1] : target;
+      // move to the next point with 1000 1/min per second, then settle and measure
+      const moveTime = Math.abs(target - prevRpm) / 1000;
+      const frac = moveTime > 0 ? Math.min(local / moveTime, 1) : 1;
+      this.setTarget(prevRpm + (target - prevRpm) * frac, frac < 1 ? Math.sign(target - prevRpm) * 1000 : 0);
+      if (local >= moveTime + T.settleTime + T.measureTime) {
+        this.closeSteadyPoint();
+        this.steadyIdx++;
+        this.tPhase = 0;
+        this.steadyAcc = { n: 0, sums: {} };
+        if (this.steadyIdx >= pts.length) this.finishRun();
+      }
+    }
+  }
+
+  private inMeasureWindow(): boolean {
+    const T = this.dyno.test;
+    if (this.phase !== 'run') return false;
+    if (T.mode === 'mapgrid') {
+      const pts = this.gridList();
+      const cur = pts[this.gridIdx];
+      if (!cur) return false;
+      const prevRpm = this.gridIdx > 0 ? pts[this.gridIdx - 1].rpm : cur.rpm;
+      return this.tPhase >= Math.abs(cur.rpm - prevRpm) / 1000 + T.settleTime;
+    }
+    if (T.mode !== 'steady') return false;
+    const pts = T.steadyPoints;
+    const target = pts[this.steadyIdx];
+    const prevRpm = this.steadyIdx > 0 ? pts[this.steadyIdx - 1] : target;
+    const moveTime = Math.abs(target - prevRpm) / 1000;
+    return this.tPhase >= moveTime + T.settleTime;
+  }
+
+  private finishRun() {
+    // energy bookkeeping covers the driven part of the test (clutch still closed)
+    if (this.chassis && this.dyno.test.coastDown) {
+      this.closeEnergy();
+      this.phase = 'coast';
+      this.tPhase = 0;
+      this.speedControl = false;
+      this.brake.u = 0;
+    } else {
+      this.closeEnergy();
+      this.phase = 'done';
+    }
+  }
+
+  private energyResidual = 0;
+  private ccvOn = false;
+  private closeEnergy() {
+    const dKE = this.kineticEnergy() - this.energy.ke0;
+    const E = this.energy.engine;
+    this.energyResidual = E !== 0 ? (E - this.energy.losses - this.energy.brake - dKE) / Math.abs(E) : 0;
+  }
+
+  private cycleStep(): DynoSample {
+    const d = this.dyno;
+    const rpmE = this.engineOmega() / W;
+    const mode = d.test.mode;
+    const minRpm = mode === 'idle' ? 120 : 400;
+    if (rpmE < minRpm) {
+      this.abort(`Motor abgewürgt (Drehzahl < ${minRpm} 1/min)`);
+      return this.lastSample();
+    }
+    if (rpmE > Math.max(this.maxTestRpm() + 800, 1000) && mode !== 'manual' && mode !== 'idle') {
+      this.abort('Überdrehzahl – Not-Aus');
+      return this.lastSample();
+    }
+    if (rpmE > 12000) {
+      this.abort('Überdrehzahl – Not-Aus');
+      return this.lastSample();
+    }
+    const off = this.thermal.wallOffsets();
+    this.sim.setWallOffsets(off.coolant, off.oil);
+    // map sweep: load controller on the operator input (pedal or throttle), once per cycle
+    if (mode === 'mapgrid' && d.test.gridLoadKind === 'map' && this.phase === 'run' && this.last) {
+      const cur = this.gridList()[this.gridIdx];
+      if (cur) {
+        const map = this.last.pPlenumMean / 1000;
+        const u = this.throttle * Math.exp(Math.min(Math.max((0.6 * (cur.load - map)) / Math.max(map, 10), -0.4), 0.4));
+        this.throttle = Math.min(Math.max(u, 0.002), 1);
+      }
+    }
+    if (this.harness) this.harness.apply(this.sim, this.last, this.harnessInputs(rpmE, this.lastDt));
+    this.sim.setPortWallTemp(this.thermal.s.Tc);
+    this.sim.setOperatingPoint(this.engineOp(rpmE));
+    const r = this.sim.runCycle(false);
+    this.last = r;
+    // damage: component loads of this cycle; leaks/seized rotors act from the next cycle on
+    const dm = this.damage;
+    if (dm && !this.starterOn) {
+      const nFail = dm.s.failures.length;
+      const turboMax = r.boost ? r.boost.turbos.map((u) => u.rpmMax) : [];
+      dm.update(r, rpmE, 120 / Math.max(rpmE, 50), this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
+      if (dm.s.failures.length > nFail) this.sim.applyDamage(dm.s.leaks, dm.s.turboSeized);
+      if (dm.s.dead) {
+        const f = dm.s.failures[dm.s.failures.length - 1];
+        this.abort(`Motorschaden: ${COMPONENT_NAMES[f.component]}${f.cylinder ? ` (Zyl. ${f.cylinder})` : ''}`);
+        this.closeEnergy();
+        return this.record(r, { Tlc: 0, Tmeas: 0, alpha: 0, Tem: 0, Fx: NaN, lossP: NaN });
+      }
+    }
+    // starter motor (idle/start mode): linear characteristic
+    const Tst = this.starterOn ? Math.max(STARTER.T0 * (1 - rpmE / STARTER.n0), 0) : 0;
+    const Te = r.torque + Tst;
+    const Dt = (4 * Math.PI) / Math.max(this.engineOmega(), 1);
+    this.lastDt = Dt;
+    const nSub = Math.max(Math.ceil(Dt / 0.001), 4);
+    const h = Dt / nSub;
+    let sumTlc = 0;
+    let sumTem = 0;
+    let sumFx = 0;
+    const om0 = this.omega;
+    const t0 = this.t;
+    const Tmax = this.brakeP.Tsat;
+    let done = 0;
+    for (let k = 0; k < nSub; k++) {
+      this.updateSchedule(h);
+      if (this.phase === 'done' || this.phase === 'coast') {
+        // finish the remaining part of the cycle with the old dynamics is unnecessary:
+        // the run ended inside this cycle
+        break;
+      }
+      const uCmd = this.speedControl ? this.brake.command(this.ctrl.update(this.omegaSet, this.omega, this.alphaSet, Tmax, h), this.omega) : 0;
+      const Tem = this.brake.step(uCmd, this.omega, h);
+      const Tdrag = brakeDrag(this.brakeP, this.omega);
+      let alpha: number;
+      if (!this.chassis) {
+        alpha = (Te - Tem - Tdrag) / this.inertiaAtShaft();
+        this.energy.engine += Te * this.omega * h;
+        this.energy.brake += (Tem + Tdrag) * this.omega * h;
+      } else {
+        alpha = this.chassisAlpha(Te, Tem + Tdrag, true, h);
+        sumFx += (d.roller.J * alpha + Tem + Tdrag) / d.roller.radius;
+      }
+      sumTlc += Tem + Tdrag;
+      sumTem += Tem;
+      this.omega += alpha * h;
+      this.t += h;
+      done++;
+    }
+    const n = Math.max(done, 1);
+    const alphaMean = this.t > t0 ? (this.omega - om0) / (this.t - t0) : 0;
+    const Tlc = sumTlc / n;
+    let Tmeas: number;
+    let Fx = NaN;
+    if (!this.chassis) {
+      const comp = d.inertiaCompensation;
+      Tmeas = Tlc + (comp.dyno ? (d.brake.J + d.shaftJ) * alphaMean : 0) + (comp.engine ? this.Je * alphaMean : 0);
+    } else {
+      Fx = sumFx / n;
+      Tmeas = NaN;
+    }
+    // thermal model: heat flows of the cycle just simulated
+    const qWall = r.Qwall * (rpmE / 120);
+    const pFric = (r.fmep * this.Vd * rpmE * W) / (4 * Math.PI);
+    const air = this.chassis ? { kind: 'vehicle' as const, airSpeed: this.omega * d.roller.radius, Tamb: this.op.ambient.T } : { kind: 'dyno' as const };
+    this.thermal.step(Dt, qWall, pFric, air);
+    return this.record(r, { Tlc, Tmeas, alpha: alphaMean, Tem: sumTem / n, Fx, lossP: NaN });
+  }
+
+  /**
+   * Chassis dyno: roller acceleration from the coupled equations (vehicle.ts).
+   * Also updates slip and the energy bookkeeping.
+   */
+  private chassisAlpha(Te: number, Tbrake: number, clutchClosed: boolean, h: number): number {
+    const d = this.dyno;
+    const v = d.vehicle;
+    const R = d.roller.radius;
+    const rw = v.wheelRadius;
+    const k = this.wheelFactor();
+    const i = this.i;
+    const Jei = v.inputJ + (clutchClosed ? this.Je : 0);
+    const c = this.lastTin >= 0 ? this.eta : 1 / this.eta;
+    const ww = this.omega * k;
+    const Tdrag = dragTorque(v, ww);
+    const Frr = ww > 0 ? this.frr * this.Fz : 0;
+    const Te_ = clutchClosed ? Te : 0;
+    const den = v.wheelJ * k + c * i * i * k * Jei + v.drivelineJ * k + (rw * d.roller.J) / R;
+    const num = c * i * Te_ - Tdrag - Frr * rw - (rw / R) * Tbrake;
+    const alpha = num / den;
+    const Tin = Te_ - Jei * i * k * alpha;
+    this.lastTin = Tin;
+    const Fx = (d.roller.J * alpha + Tbrake) / R;
+    // power bookkeeping
+    const we = ww * i;
+    if (clutchClosed) {
+      this.energy.engine += Te_ * we * h;
+      const pMesh = Tin * we * (1 - (Tin >= 0 ? this.eta : 1 / this.eta));
+      const pSlip = Fx * (ww * rw - this.omega * R);
+      this.energy.losses += (pMesh + Tdrag * ww + Frr * rw * ww + pSlip) * h;
+      this.energy.brake += Tbrake * this.omega * h;
+    }
+    // quasi-static slip from the transmitted force (relaxes over ~10 substeps)
+    const sNew = slipFromForce(v, Fx, this.Fz);
+    this.slip += (sNew - this.slip) * 0.1;
+    return alpha;
+  }
+
+  private coastStep(): DynoSample {
+    const d = this.dyno;
+    const dt = 0.002;
+    const nSub = 25;
+    let sumFx = 0;
+    const om0 = this.omega;
+    for (let k = 0; k < nSub; k++) {
+      const Tdrag = brakeDrag(this.brakeP, this.omega);
+      const alpha = this.chassisAlpha(0, Tdrag, false, dt);
+      sumFx += (d.roller.J * alpha + Tdrag) / d.roller.radius;
+      this.omega += alpha * dt;
+      this.t += dt;
+      this.tPhase += dt;
+    }
+    const Fx = sumFx / nSub;
+    const vRoll = this.omega * d.roller.radius;
+    const lossP = -Fx * vRoll;
+    this.coast.speed.push(vRoll * 3.6);
+    this.coast.loss.push(lossP);
+    const alphaMean = (this.omega - om0) / (dt * nSub);
+    if (vRoll * 3.6 <= d.test.coastDownEnd || this.tPhase > 120) this.phase = 'done';
+    this.thermal.step(dt * nSub, 0, 0, { kind: 'vehicle', airSpeed: vRoll, Tamb: this.op.ambient.T });
+    return this.record(null, { Tlc: 0, Tmeas: NaN, alpha: alphaMean, Tem: 0, Fx, lossP });
+  }
+
+  /* ---------------- recording ---------------- */
+
+  private lastSample(): DynoSample {
+    const s = {} as DynoSample;
+    for (const c of DYNO_CHANNELS) {
+      const a = this.samples[c.key];
+      s[c.key] = a.length ? a[a.length - 1] : NaN;
+    }
+    return s;
+  }
+
+  private record(
+    r: EngineResult | null,
+    m: { Tlc: number; Tmeas: number; alpha: number; Tem: number; Fx: number; lossP: number },
+  ): DynoSample {
+    const d = this.dyno;
+    const ch = this.chassis;
+    const rpmTrue = this.phase === 'coast' ? NaN : this.engineOmega() / W;
+    const rpmMeas = ch ? (this.omega * this.ratioMeasured) / W : this.omega / W;
+    const f = ch ? this.ratioMeasured : 1;
+    const vRoll = this.omega * d.roller.radius;
+    const wheelP = ch && Number.isFinite(m.Fx) ? m.Fx * vRoll : NaN;
+    const th = this.thermal.s;
+    const h = this.harness;
+    const inf = h && h.last ? h.last.out.info : null;
+    const lamExh = r && r.lambdaExhaust.length ? r.lambdaExhaust.reduce((a, b) => a + b, 0) / r.lambdaExhaust.length : NaN;
+    const LIM: Record<string, number> = { aus: 0, weich: 1, hart: 2, Launch: 3, 'Flat-Shift': 4, Überladedruck: 5 };
+    const b = r?.boost ?? null;
+    const tu = b?.turbos ?? [];
+    const ds = this.damage?.s ?? null;
+    const kr = (i: number) => (inf && i < inf.knockRetard.length ? -inf.knockRetard[i] : NaN);
+    const nC = this.sim.nCyl;
+    const s: DynoSample = {
+      t: this.t,
+      // the first 0.5 s of a ramp (controller catches the acceleration) is not evaluated
+      phase: this.inMeasureWindow() ? 2 : this.phase === 'run' && this.dyno.test.mode === 'ramp' && this.tPhase < 0.5 ? 0 : PHASE_CODE[this.phase],
+      rpm: this.phase === 'coast' ? NaN : rpmMeas,
+      rpmTrue,
+      rpmSet: (this.omegaSet * f) / W,
+      alpha: (m.alpha * f) / W,
+      throttle: this.phase === 'coast' ? 0 : (h ? h.throttle : this.throttle) * 100,
+      // effective spark: mean over the cylinders after the knock retard
+      spark: r ? (inf && h && h.last ? h.last.out.spark.reduce((x, y) => x + y, 0) / h.last.out.spark.length : this.sparkAt(rpmTrue)) : NaN,
+      lambda: r ? (h && h.last ? h.last.sensors.lambda : lamExh) : NaN,
+      torqueLC: ch ? NaN : m.Tlc,
+      torqueMeas: m.Tmeas,
+      powerMeas: ch ? (Number.isFinite(wheelP) ? wheelP / 1000 : NaN) : (m.Tmeas * this.omega) / 1000,
+      torqueTrue: r ? r.torque : NaN,
+      powerTrue: r ? (r.torque * rpmTrue * W) / 1000 : NaN,
+      brake: this.brake.u * 100,
+      map: r ? r.pPlenumMean / 1e5 : NaN,
+      pExh: r ? r.pExhMean / 1e5 : NaN,
+      egt: r ? r.Texh - 273.15 : NaN,
+      egtValve: r ? r.TexhValve - 273.15 : NaN,
+      airFlow: r ? r.mAir * (rpmTrue / 120) * 3600 : NaN,
+      fuelFlow: r ? r.mFuel * (rpmTrue / 120) * 3600 : NaN,
+      bsfc: r ? r.bsfc : NaN,
+      volEff: r ? r.volEff : NaN,
+      pMax: r ? r.pMax / 1e5 : NaN,
+      coolant: th.Tc - 273.15,
+      oil: th.To - 273.15,
+      cooling: th.opening * 100,
+      speed: ch ? vRoll * 3.6 : NaN,
+      traction: ch ? m.Fx : NaN,
+      wheelPower: ch ? wheelP / 1000 : NaN,
+      lossPower: ch ? m.lossP / 1000 : NaN,
+      slip: ch ? this.slip * 100 : NaN,
+      simFactor: r ? r.simFactor : NaN,
+      pedal: this.phase === 'coast' ? 0 : this.input * 100,
+      lambdaTarget: inf ? inf.lambdaTarget : this.dyno.test.lambda,
+      stft: inf ? inf.stft : NaN,
+      ltft: inf ? inf.ltft : NaN,
+      ve: inf ? inf.ve : NaN,
+      airEcu: inf ? inf.airMass : NaN,
+      airTrue: r ? (r.mAir / nC) * 1e6 : NaN,
+      chargeTemp: inf ? inf.chargeTemp : NaN,
+      fuelDesired: inf ? inf.fuelDesired : NaN,
+      fuelInjected: r ? (r.mFuelInjected / nC) * 1e6 : NaN,
+      pw: inf ? inf.pw : NaN,
+      duty: inf ? inf.duty : NaN,
+      deadTime: inf ? inf.deadTime : NaN,
+      warmup: inf ? inf.warmup : NaN,
+      afterStart: inf ? inf.afterStart : NaN,
+      accel: inf ? inf.accel : NaN,
+      film: r ? (r.filmMass / nC) * 1e6 : NaN,
+      sparkBase: inf ? inf.sparkBase : NaN,
+      sparkCorr: inf ? inf.spark - inf.sparkBase : NaN,
+      idleTarget: inf ? inf.idleTarget : NaN,
+      idleThrottle: inf ? inf.idleThrottle : NaN,
+      cut: inf ? (inf.overrunCut ? 100 : inf.cut * 100) : NaN,
+      limiter: inf ? LIM[inf.limiter] : NaN,
+      closedLoop: inf ? (inf.closedLoop ? 1 : 0) : NaN,
+      overrunCut: inf ? (inf.overrunCut ? 1 : 0) : NaN,
+      misfires: r ? r.misfires : NaN,
+      vvtIntake: h ? h.vva.intakeAdvance : NaN,
+      fan: inf ? (inf.fan ? 1 : 0) : NaN,
+      boost: b ? (b.p2 - this.op.ambient.p) / 1e5 : NaN,
+      boostTarget: inf && Number.isFinite(inf.boostTarget) ? inf.boostTarget / 100 : this.op.boostTarget != null ? (this.op.boostTarget + this.op.ambient.p) / 1e5 : NaN,
+      iatPre: b ? b.T2 - 273.15 : NaN,
+      iatPost: b ? b.TIC - 273.15 : NaN,
+      icCore: b ? b.Tcore - 273.15 : NaN,
+      turboRpm: tu.length ? tu[0].rpm : NaN,
+      turboRpm2: tu.length > 1 ? tu[1].rpm : NaN,
+      surgeMargin: tu.length ? Math.min(...tu.map((u) => u.surgeMargin)) * 100 : NaN,
+      wgDuty: inf && Number.isFinite(inf.boostTarget) ? (this.cfg.boost?.turbo.turbine.vtg ? inf.vtgPos : inf.wgDuty) : NaN,
+      wgPos: tu.length ? tu[0].wgPos * 100 : NaN,
+      pTurbineIn: tu.length ? tu[0].p3 / 1e5 : NaN,
+      tTurbineIn: tu.length ? tu[0].T3 - 273.15 : NaN,
+      scPower: b && b.scPower ? b.scPower / 1000 : NaN,
+      bov: b ? (b.bovOpen ? 1 : 0) : NaN,
+      antiLag: inf ? (inf.antiLag ? 1 : 0) : NaN,
+      mapo: r ? r.mapoMax / 1e5 : NaN,
+      knockCyl: r ? r.knockCount : NaN,
+      kr1: kr(0),
+      kr2: kr(1),
+      kr3: kr(2),
+      kr4: kr(3),
+      kr5: kr(4),
+      kr6: kr(5),
+      kr7: kr(6),
+      kr8: kr(7),
+      oilPressure: ds ? ds.oilPressure / 1e5 : NaN,
+      pistonTemp: ds ? Math.max(...ds.pistonT) - 273.15 : NaN,
+      valveTemp: ds ? Math.max(...ds.valveT) - 273.15 : NaN,
+    };
+    for (const c of DYNO_CHANNELS) this.samples[c.key].push(s[c.key]);
+    if (this.inMeasureWindow() && this.dyno.test.mode === 'mapgrid' && r) {
+      const a = this.gridAcc;
+      a.n++;
+      a.lam += s.lambda;
+      a.lamT += s.lambdaTarget;
+      a.map += r.pPlenumMean / 1000;
+      a.thr += s.throttle;
+      a.T += s.torqueTrue;
+      a.P += s.powerTrue;
+      a.fuel += r.mFuelInjected;
+      a.egt += s.egt;
+      a.spark += s.spark;
+      a.airE += s.airEcu;
+      a.airT += s.airTrue;
+      a.rpm += rpmTrue;
+      if (h && h.last) {
+        const sn = h.last.sensors;
+        for (const [k, v] of Object.entries({ rpm: sn.rpm, map: sn.map, tps: sn.tps, mafVolt: sn.mafVolt })) a.axis[k] = (a.axis[k] ?? 0) + v;
+      }
+    } else if (this.inMeasureWindow()) {
+      this.steadyAcc.n++;
+      for (const k of ['rpm', 'torqueMeas', 'powerMeas', 'torqueTrue', 'powerTrue', 'wheelPower', 'speed', 'fuelFlow', 'rpmTrue'] as const) {
+        this.steadyAcc.sums[k] = (this.steadyAcc.sums[k] ?? 0) + s[k];
+      }
+    }
+    return s;
+  }
+
+  /** closes a map-sweep point; autotune of the active fuel table */
+  private closeGridPoint(cur: { rpm: number; load: number }) {
+    const a = this.gridAcc;
+    this.gridAcc = { n: 0, lam: 0, lamT: 0, map: 0, thr: 0, T: 0, P: 0, fuel: 0, egt: 0, spark: 0, airE: 0, airT: 0, rpm: 0, axis: {} };
+    if (a.n === 0) return;
+    const m = (x: number) => x / a.n;
+    const T = this.dyno.test;
+    const map = m(a.map);
+    const reached = T.gridLoadKind === 'throttle' || Math.abs(map - cur.load) <= Math.max(2, 0.03 * cur.load);
+    const lam = m(a.lam);
+    const lamT = m(a.lamT);
+    const rpm = m(a.rpm);
+    const powerW = m(a.P) * 1000;
+    const fuelKgS = m(a.fuel) * (rpm / 120);
+    let corr = NaN;
+    const h = this.harness;
+    if (h && this.tunedId && this.hits && this.corrSum && reached && Number.isFinite(lam) && lam > 0.5 && lam < 2 && Number.isFinite(lamT)) {
+      // the table stays unchanged during the sweep; every cell collects the corrections of
+      // the points around it, weighted with its interpolation share ("VE analyze")
+      corr = lam / lamT;
+      const tb = h.ecu.cfg.tables[this.tunedId];
+      const axis: Record<string, number> = {};
+      for (const [k, v] of Object.entries(a.axis)) axis[k] = v / a.n;
+      for (const c of lookupCells(tb, axis)) {
+        this.corrSum[c.index] += c.weight * corr;
+        this.hits[c.index] += c.weight;
+      }
+    }
+    this.gridPts.push({
+      rpm,
+      load: cur.load,
+      reached,
+      map,
+      throttle: m(a.thr),
+      lambda: lam,
+      lambdaTarget: lamT,
+      torque: m(a.T),
+      power: powerW,
+      bsfc: powerW > 0 ? (fuelKgS / powerW) * 3.6e9 : NaN,
+      egt: m(a.egt),
+      spark: m(a.spark),
+      airEcu: m(a.airE),
+      airTrue: m(a.airT),
+      correction: corr,
+    });
+  }
+
+  private closeSteadyPoint() {
+    const a = this.steadyAcc;
+    if (a.n === 0) return;
+    const m = (k: DynoChannel) => (a.sums[k] ?? NaN) / a.n;
+    this.steadyPts.push(this.makePoint(m('rpm'), m('torqueMeas'), m('powerMeas') * 1000, m('torqueTrue'), m('powerTrue') * 1000, m('wheelPower') * 1000, m('speed'), m('fuelFlow'), m('rpmTrue')));
+  }
+
+  private makePoint(rpm: number, torque: number, power: number, torqueTrue: number, powerTrue: number, wheelPower: number, speed: number, fuelFlow: number, rpmTrue: number): DynoPoint {
+    // q = fuel mass per cycle per litre swept volume [mg/(l·cycle)]
+    const q = rpmTrue > 0 ? ((fuelFlow / 3600) * 1e6) / (rpmTrue / 120) / (this.Vd * 1000) : NaN;
+    return { rpm, torque, power, torqueTrue, powerTrue, wheelPower, lossPower: NaN, q, speed };
+  }
+
+  /* ---------------- result ---------------- */
+
+  result(): DynoRunResult {
+    const d = this.dyno;
+    const S = this.samples;
+    let points: DynoPoint[];
+    if (d.test.mode === 'steady') {
+      points = this.steadyPts;
+    } else {
+      points = [];
+      for (let k = 0; k < S.t.length; k++) {
+        if (S.phase[k] !== 1) continue;
+        points.push(
+          this.makePoint(S.rpm[k], S.torqueMeas[k], S.powerMeas[k] * 1000, S.torqueTrue[k], S.powerTrue[k] * 1000, S.wheelPower[k] * 1000, S.speed[k], S.fuelFlow[k], S.rpmTrue[k]),
+        );
+      }
+    }
+    const coast = this.chassis && this.coast.speed.length > 3 ? this.coastCurve() : null;
+    if (this.chassis) {
+      for (const p of points) {
+        p.lossPower = coast ? interpDesc(coast.speed, coast.loss, p.speed) : NaN;
+        p.power = p.wheelPower + (Number.isFinite(p.lossPower) ? p.lossPower : 0);
+        p.torque = p.rpm > 0 ? p.power / (p.rpm * W) : NaN;
+      }
+    }
+    return {
+      type: d.type,
+      mode: d.test.mode,
+      engineName: this.cfg.name,
+      displacement: this.Vd,
+      ignition: 'si',
+      ambient: { ...this.op.ambient },
+      gear: d.vehicle.gear,
+      vehicleName: d.vehicle.name,
+      samples: S,
+      points,
+      coast,
+      aborted: this.aborted,
+      message: this.message,
+      warnings: this.warnings(),
+      energyClosure: this.energyResidual,
+      simSeconds: this.t,
+      wallSeconds: this.wallUsed / 1000,
+      grid: this.gridPts,
+      ecu: this.harness
+        ? {
+            ltft: cloneTable(this.harness.ecu.cfg.tables.ltft),
+            tunedId: this.tunedId,
+            tuned: this.tunedTable(),
+            hits: this.hits ? [...this.hits] : null,
+          }
+        : null,
+      damage: this.damage ? structuredClone(this.damage.s) : null,
+    };
+  }
+
+  /**
+   * Autotune result: z_i · Σ(w·λ/λ_t)/Σw for every cell touched by a measured point
+   * (a single point between four cells corrects all four by its factor, so the table
+   * is exact at the point; several points are averaged with their weights).
+   */
+  private tunedTable(): EcuTable | null {
+    if (!this.tunedId || !this.harness || !this.hits || !this.corrSum) return null;
+    const t = cloneTable(this.harness.ecu.cfg.tables[this.tunedId]);
+    const k = 10 ** t.decimals;
+    t.z = t.z.map((v, i) => {
+      if (this.hits![i] < 1e-6) return v;
+      const nv = Math.min(Math.max(v * (this.corrSum![i] / this.hits![i]), t.min), t.max);
+      return Math.round(nv * k) / k;
+    });
+    return t;
+  }
+
+  private warnings(): string[] {
+    const S = this.samples;
+    const w: string[] = [];
+    let lag = 0;
+    let n = 0;
+    for (let k = 0; k < S.t.length; k++) {
+      if (S.phase[k] !== 1) continue;
+      n++;
+      if (S.brake[k] < 0.5 && S.rpmSet[k] - S.rpm[k] > 15) lag++;
+    }
+    if (this.dyno.test.mode === 'ramp' && n > 0 && lag / n > 0.2)
+      w.push(
+        `Bremse in ${Math.round((100 * lag) / n)} % der Rampe offen: der Motor kann der Rampe nicht folgen (zu steil für die Trägheit). Rampensteigung verringern${this.chassis ? ' oder höheren Gang wählen' : ''}.`,
+      );
+    let sat = 0;
+    for (let k = 0; k < S.t.length; k++) if (S.phase[k] >= 1 && S.phase[k] <= 2 && S.brake[k] > 99.5) sat++;
+    if (sat > 3) w.push('Bremse an der Belastungsgrenze (100 % Erregung): Drehzahl kann nicht gehalten werden.');
+    return w;
+  }
+
+  /** coast-down loss curve, smoothed with a moving average over 5 samples */
+  private coastCurve(): { speed: number[]; loss: number[] } {
+    const { speed, loss } = this.coast;
+    const n = speed.length;
+    const out = { speed: [] as number[], loss: [] as number[] };
+    for (let k = 0; k < n; k++) {
+      let s = 0;
+      let c = 0;
+      for (let j = Math.max(0, k - 2); j <= Math.min(n - 1, k + 2); j++) {
+        s += loss[j];
+        c++;
+      }
+      out.speed.push(speed[k]);
+      out.loss.push(s / c);
+    }
+    return out;
+  }
+}
+
+/** interpolation on a monotonically decreasing abscissa (coast-down) */
+function interpDesc(xs: number[], ys: number[], x: number): number {
+  const n = xs.length;
+  if (x >= xs[0]) return ys[0];
+  if (x <= xs[n - 1]) return ys[n - 1];
+  for (let k = 0; k < n - 1; k++) {
+    if (x <= xs[k] && x >= xs[k + 1]) {
+      const f = (xs[k] - x) / (xs[k] - xs[k + 1] || 1);
+      return ys[k] + f * (ys[k + 1] - ys[k]);
+    }
+  }
+  return ys[n - 1];
+}
+
+function now(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/** Runs a complete (non-manual) test synchronously; for tests and validation. */
+export function runDynoTest(
+  cfg: EngineConfig,
+  dyno: DynoConfig,
+  op: OperatingPoint,
+  settings?: SimSettings,
+  onSample?: (s: DynoSample) => void,
+  ecu?: EcuConfig,
+  damage?: DamageState | null,
+): DynoRunResult {
+  if (dyno.test.mode === 'manual') throw new Error('Manueller Modus läuft nur interaktiv');
+  const ds = new DynoSim(cfg, dyno, op, settings, ecu, damage);
+  const s0 = ds.prepare();
+  onSample?.(s0);
+  let guard = 0;
+  while (!ds.done && guard++ < 200000) {
+    const s = ds.step();
+    if (s) onSample?.(s);
+  }
+  return ds.result();
+}

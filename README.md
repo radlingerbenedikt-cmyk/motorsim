@@ -1,0 +1,225 @@
+# MotorSim – ECU- und Motorprüfstand-Simulator
+
+Realistischer Verbrennungsmotor-Simulator für Kfz-Meister und Tuner. Leistung, Füllung, Restgas,
+Brennverlauf, Wandwärme und Abgastemperatur werden **kurbelwinkelaufgelöst aus der Physik berechnet**,
+nicht aus Kennlinien nachgeschlagen.
+
+## Starten
+
+```bash
+npm install
+npm run dev        # Web-App unter http://localhost:5173
+npm test           # Unit-Tests (Vitest) inkl. Validierung
+npm run validate   # erzeugt docs/validation-report.md
+npm run bench      # Rechenzeit pro Arbeitsspiel
+npm run build      # Produktions-Build nach dist/
+```
+
+## Projektstand
+
+| Phase | Inhalt | Status |
+|---|---|---|
+| 1 | Physik-Kern Einzylinder-Saugmotor, Validierung gegen Theorie, Basis-UI | **fertig** |
+| 2 | Mehrzylinder, 1D-Rohrdynamik/Resonanz, Nockenmodell-Ausbau, Ventiltrieb-Dynamik, Builder-UI | **fertig** |
+| 3 | Prüfstand (Wirbelstrombremse, Rolle), DIN/EWG/SAE-Korrektur, Logger, Instrumente | **fertig** |
+| 4 | ECU Standalone (Speed-Density, Alpha-N, MAF), Kennfeld-Editor | **fertig** |
+| 5 | Aufladung, Klopfmodell (Douaud-Eyzat), Schadensmodell | **fertig** |
+| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | offen |
+| 7 | Presets mit ±8 %-Validierung, Trainingsmodus | offen |
+
+### Phase 1 enthält
+
+- **Thermodynamik**: NASA-7-Polynome (GRI-Mech 3.0) für N₂, O₂, CO₂, H₂O, CO, H₂ plus Kraftstoffdampf;
+  absolute Enthalpien, d. h. die Wärmefreisetzung folgt aus dem 1. Hauptsatz.
+- **Kraftstoffe**: Super 95 E10, Super Plus 98 E5, Racing 102, E85, E100, Methanol, LPG (Diesel vorbereitet).
+  AFR_st wird aus C/H/O berechnet, die Bildungsenthalpie wird aus dem Heizwert abgeleitet.
+- **Kurbeltrieb** mit Desachsierung; der Hubraum wird berechnet.
+- **Nockenprofil** aus Öffnungsdauer @1 mm, Hub, Spreizung und Schärfe. Steuerzeiten @1 mm und @0,05",
+  Überschneidung und LSA werden berechnet.
+- **Ladungswechsel** nach der Füllen-Entleeren-Methode: Drosselklappe → Sammler → Einlassventile → Zylinder
+  → Auslassventile → Krümmer → Abgasanlage. Kompressible Drosselgleichung mit Flowbench-C_f(L/D).
+- **Zylinder**: Einzonenmodell im Ladungswechsel, **Zweizonenmodell** (unverbrannt/verbrannt) während der
+  Verbrennung.
+- **Verbrennung**: Doppel-Wiebe. Die Brennwinkel kommen aus einem Flammenmodell (Turbulenz ∝ Kolbengeschwindigkeit,
+  Taylor-Mikroskala, laminare Flammengeschwindigkeit nach Metghalchi-Keck mit λ, Restgas, p, T).
+- **Produkte**: Atombilanz, im Fetten Wassergas-Gleichgewicht, Umsetzungsgrad η_c.
+- **Wandwärme** nach Woschni, **Reibung** nach Chen-Flynn, Ladeluftfeuchte (Magnus).
+- **MBT-Suche** (Goldener Schnitt auf p_me) sowie Sweeps über Drehzahl, Zündwinkel und λ.
+- **UI**: Parameter-Editor mit Tooltips, Kennwerte mit A/B-Vergleich, p-φ, p-V (log), Brennverlauf,
+  Zonentemperaturen, Ladungswechsel, Energiebilanz. CSV/JSON-Export, Motoren in IndexedDB.
+- **Validierung**: 35 Prüfungen, darunter Erhaltungssätze, ein unabhängig gerechneter Kraftstoff-Luft-Kreisprozess
+  und Lehrbuchbereiche.
+
+### Phase 2 enthält
+
+- **1D-Gasnetz** (versetztes Gitter): Rohre werden in Zellen zerlegt, die Strömung zwischen den Zellen folgt der
+  Impulsgleichung mit Rohrreibung (Blasius) und Verlustbeiwerten. Druckwellen, Schwingrohr- und
+  Krümmerresonanz entstehen daraus, sie sind nicht vorgegeben.
+- **Ansaugsystem**: Schnorchel, Luftfilterkasten, Ansaugrohr, Drosselklappe, Sammler, Schwingrohre.
+- **Abgasanlage**: Krümmer 4-1, 4-2-1 oder Log, Sammelrohr je Bank, Y oder doppelflutig, Hosenrohr, Kat,
+  Mittelrohr, Schalldämpfer, Endrohr.
+- **Mehrzylinder**: 15 Bauformen (R1–R6, V6, V8 Cross- und Flat-plane, V10, V12, Boxer 4/6, W12), Zündfolge und
+  Kröpfung frei. Zündabstände werden geprüft, freie Massenkräfte und -momente 1./2. Ordnung, momentanes
+  Kurbelwellen-Drehmoment und Drehungleichförmigkeit werden berechnet.
+- **Ventiltrieb-Dynamik**: Ventil als Feder-Masse-Schwinger: Abheben vom Nocken, Springen beim Aufsetzen,
+  Flatter-Grenzdrehzahl, Freigang Ventil–Kolben. Tassenstößel oder Rollenschlepphebel.
+- **Variable Ventilsteuerung**: Einlass-/Auslass-Nockenversteller (VANOS), Valvetronic, VTEC.
+- **UI**: neuer Tab **Motor-Builder** (Bauform, Zündfolge, Kröpfung, Krümmer, Ventiltrieb, Polardiagramm der
+  Massenkräfte, Nocken- und Ventilhub), zylinderindividuelle Werte, Drehmomentverlauf, Druck aller Zylinder,
+  Kanal- und Sammlerdrücke.
+- **Validierung**: Rohrresonanz λ/4 gegen Analytik, stationäre Rohrströmung gegen Bernoulli + Blasius, Massenausgleich gegen
+  Lehrbuchwerte (R4: freie 2. Ordnung, V8 flat-plane: √2-Faktor), Flatterbeginn gegen Formel, Erhaltungssätze im
+  Mehrzylinder, Drehzahlsweep, BSFC bei MBT und Schwingrohr-Abstimmung (langes Rohr → Drehmomentmaximum bei
+  niedrigerer Drehzahl).
+
+### Phase 3 enthält
+
+- **Kopplung**: Der Motor wird Arbeitsspiel für Arbeitsspiel mit dem vollen Modell aus Phase 1/2 gerechnet.
+  Das mittlere Moment treibt die Wellendynamik (J·dω/dt = T_Motor − T_Bremse − Lagerreibung), die Drehzahl
+  wirkt auf das nächste Arbeitsspiel zurück. Leistung und Moment werden gemessen, nicht nachgeschlagen.
+- **Motorprüfstand** mit Wirbelstrombremse: Kennlinie T_max(n) (Sättigung, Leistungsgrenze), Feldverzögerung,
+  Pendelmaschine mit Kraftmessdose, Lagerreibung, Trägheitskompensation (Bremse, optional Motor).
+- **Drehzahlregler**: PI nach dem symmetrischen Optimum mit Vorsteuerung und Anti-Windup.
+- **Prüfarten**: Stufentest (stationär mit Einschwing- und Messfenster), Beschleunigungsrampe
+  (n-geregelt), Trägheitslauf (Bremse offen), Handbetrieb mit Gas und Drehzahlvorgabe.
+- **Rollenprüfstand**: Fahrzeug mit Getriebe, Achsantrieb, Verzahnungswirkungsgraden, Schleppmoment,
+  Reifenschlupf (F_x = C_x·F_z·s), Rollwiderstand auf der Rolle (ISO 28580), Rollenmasse und Rollenbremse.
+  Danach folgt der Auslauf: Die Schleppleistung wird gemessen und die Motorleistung = Radleistung + Schleppleistung
+  wird ausgewiesen (mit ihrer bekannten Abweichung nach unten).
+- **Thermik**: Kühlmittel und Öl als konzentrierte Wärmespeicher, Wandwärme und Reibleistung als Quellen.
+  Auf dem Motorprüfstand regelt ein Konditionier-Wärmetauscher, im Fahrzeug arbeiten Thermostat und Kühler mit
+  Fahrtwind. Die Temperaturen wirken über die Wandtemperaturen auf die Verbrennung zurück.
+- **Leistungskorrektur** nach DIN 70020, 80/1269/EWG (ISO 1585, Otto und Diesel) und SAE J1349, mit
+  Gültigkeitsprüfung. Einheiten kW/PS/hp und Nm/lbf·ft.
+- **UI**: neuer Tab **Prüfstand** mit 8 Rundinstrumenten, Digitalanzeigen, Live-Diagramm, Ergebnistabelle,
+  Overlay gespeicherter Läufe (IndexedDB) und Logger mit 33 Kanälen und CSV-Export.
+- **Validierung**: Korrekturfaktoren gegen Handrechnung; das Motormodell wird bei heißer, kalter und dünner Luft
+  gerechnet, korrigiert und mit der direkt bei Bezugsbedingungen gerechneten Leistung verglichen (EWG/SAE ±1 %,
+  DIN bis −6 %); Momentengleichheit Kraftmessdose/Motor, Energiebilanz der Welle, Trägheitsdefizit = J·α,
+  Energiebilanz und Auslauf des Rollenprüfstands.
+
+### Phase 4 enthält
+
+- **Getrennte Welten**: Die ECU sieht nur ihre Sensoren (MAP, LMM-Spannung, Drosselklappe, Pedal, Ansaugluft,
+  Kühlmittel, Breitband-λ, Batterie) mit realistischer Verzögerung und rechnet mit ihren eigenen Kennfeldern.
+  Was im Zylinder ankommt, bestimmt die Hardware: Einspritzventile (Durchfluss ∝ √Δp, Totzeit über Batteriespannung,
+  Druckregler saugrohrreferenziert oder rücklauffrei, statisch bei 100 %), Wandfilm im Saugkanal (x-τ-Modell,
+  kalt mehr Film und Flüssigverlust), Zündgrenzen (Aussetzer außerhalb λ 0,33…2). Stimmt ein Kennfeld nicht,
+  stimmt das Gemisch nicht – die Breitbandsonde (λ aus der Atombilanz des Abgases) zeigt es.
+- **Lasterfassung umschaltbar**: Speed-Density (VE über n × MAP), Alpha-N (VE über n × Drosselklappe,
+  Höhenkorrektur), Luftmassenmesser (Spannungskennlinie, 81 Stützstellen). Ladungstemperatur-Modell
+  (Mischung Ansaugluft/Kühlmittel über Luftmasse).
+- **Funktionen**: Lambda-Sollkennfeld, Zündkennfeld + Korrekturen (Ansaugluft, Kühlmittel, Leerlauf, Begrenzer),
+  Einspritzende, Totzeit, Warmlauf, Nachstart, Startmenge, Beschleunigungsanreicherung (DK-Gradient,
+  Temperaturfaktor) oder modellbasierte Wandfilmkompensation, Lambdaregelung (PI, STFT) mit Adaption
+  (LTFT je Stützstelle), Leerlaufregelung (Drosselklappe PI + Zündwinkel), Schubabschaltung,
+  Drehzahlbegrenzer weich/hart (Zündung, Kraftstoff oder beides, Abschaltmuster über die Zylinder),
+  Launch Control, Flat Shift, Kühlerlüfter, E-Gas (Pedal → Drosselklappe), Einlass-/Auslass-Nockenverstellung.
+- **Kennfeld-Editor** (Reiter *ECU & Kennfelder*): Tabelle mit Farbskala und 3D-Fläche (drehbar), Bereichsauswahl
+  mit Maus oder Pfeiltasten, Werte setzen/addieren/Prozent, Interpolieren (Zeile, Spalte, bilinear), Glätten,
+  Kopieren/Einfügen (Tabulator-Text, kompatibel zu Tabellenkalkulationen), Rückgängig/Wiederholen,
+  A/B-Vergleich (Markierung, Differenzansicht, Geisterfläche in 3D), Live-Cursor am Betriebspunkt mit den
+  Interpolationsgewichten. Abstimmungen speichern (IndexedDB), JSON-Export/-Import.
+- **„Warum?“-Anzeige**: Während eines Laufs zeigt die ECU alle Sensorwerte, jede Korrektur (Warmlauf, Nachstart,
+  Beschleunigung, STFT/LTFT, Zündkorrekturen, Begrenzer, Leerlaufregler, Schubabschaltung) und die Ausgänge je
+  Zylinder. 28 neue Logger-Kanäle.
+- **Prüfstand mit ECU**: neue Prüfarten *Lastsprung* (Gemischabweichung durch den Wandfilm),
+  *Kennfeld abfahren* (Raster n × MAP mit Lastregler oder n × Drosselklappe, mit Autotune der aktiven
+  Füllungstabelle) und *Leerlauf/Motorstart* (Bremse offen, Start mit Anlasser aus dem Stand).
+  Launch- und Kupplungstaste im Handbetrieb. Gelernte Adaption und Autotune-Ergebnis lassen sich in die
+  Abstimmung übernehmen.
+- **Basiskalibrierung** des Standardmotors aus dem Motormodell (`scripts/calibrate.ts`: MBT-Raster,
+  Drosselklappen-Sweep je Drehzahl).
+- **Validierung**: Einspritzmenge gegen Handrechnung, ECU-Kraftstoffsystem gegen ideale Gemischbildung,
+  Wandfilm-Bilanz, Breitband-λ gegen Zylinder-λ, Zündunterbrechung je Zylinder, Gemischgüte der
+  Basiskalibrierung ohne Regelung, Lambdaregelung gegen falsch eingetragene Einspritzventile, Autotune.
+
+### Phase 5 enthält
+
+- **Aufladung als Strömungsmaschinen im Gasnetz**: Abgasturbolader einzeln, Bi-Turbo parallel, Twin-Scroll,
+  Registeraufladung (sequenziell), VTG; Kompressor Roots, Schraube, Radial; Compound (Roots + Turbo).
+  Verdichter aus einem editierbaren Kennfeld (Presets oder aus Radgeometrie über die Euler-Gleichung erzeugt),
+  Turbine über Schluckkennlinie und U/c₀, Läuferträgheit (Turboloch), Lagerreibung, Pump- und Stopfgrenze
+  (Greitzer-Modell: Pumpen entsteht als Schwingung), Überdrehzahl, Wastegate mit Feder und Steuerdruck
+  (Taktventil), Schubumluftventil (Umluft oder Abblasen), Ladeluftkühler mit Wirkungsgrad, Druckverlust und
+  Wärmekapazität (Heat Soak). Builder-Bereich *Aufladung* mit Kennfeld-Plot und Betriebspunkt.
+- **Klopfen**: Douaud-Eyzat-Zündverzug mit Kalghatgi-Oktanindex, Livengood-Wu-Integral im Endgas – abhängig von
+  Oktanzahl, Ansaug-/Ladelufttemperatur, Verdichtung, Zündwinkel und λ. Klopfintensität (MAPO) je Zylinder.
+- **Zyklenschwankungen** (abschaltbar, reproduzierbar mit Startwert): Streuung von Brennverzug und Brenndauer,
+  wächst mit Restgas und Magerkeit; schnelle Zyklen klopfen zuerst.
+- **ECU**: Ladedruck-Sollkennfeld (n × Pedal), Vorsteuerung Wastegate-Tastverhältnis bzw. VTG-Stellung, PID mit
+  einstellbarem P/I/D und Anti-Windup, Überladedruck-Abschaltung, Registerumschaltung, Kompressor-Bypass/-Kupplung;
+  zylinderselektive Klopfregelung (Erkennungsschwelle, Rücknahme je Ereignis, max. Rücknahme, Rückregelrate) über
+  ein Klopfsensor-Modell mit drehzahlabhängigem Grundgeräusch; Anti-Lag. Turbo-Basiskalibrierung des Turbo-R4
+  (`scripts/calibrateTurbo.ts`, klopfbegrenzt).
+- **Instrumente**: Ladedruck, Ladelufttemperatur vor/nach LLK, Turbodrehzahl, Klopfrücknahme je Zylinder,
+  Öldruck, Kolben- und Auslassventiltemperatur, MAPO; 29 neue Logger-Kanäle.
+- **Schadensmodell**: Dauerklopfen → Ringsteg/Kolben; mager + heiß → Kolbenboden schmilzt, Auslassventil verbrennt;
+  Überdrehzahl → Ventil-Kolben-Kontakt (Freigang aus der Geometrie), Ventilflattern, Pleuelbruch durch Massenkräfte;
+  Zylinderdruck über der Grenze → Kopfdichtung; Turbo-Überdrehzahl → Rad geborsten; Öldruckverlust → Lagerschaden.
+  Schäden wirken auf die Simulation zurück (Undichtigkeit, blockierter Lader, Motor steht). **Obduktion**: was ist
+  wann mit welchen Werten passiert, Ermüdungszustand aller Bauteile; **Reset** („Motor erneuern“).
+- **Validierung**: Läufer-Leistungsbilanz, Verdichteraustrittstemperatur gegen Isentropen-Wirkungsgrad, Energie-
+  und Massenbilanz mit Lader, Moment ∝ Ladungsdichte, LLK-Wirkungsgrad, Grundladedruck über die Feder, Turboloch
+  und Einfluss der Trägheit, Roots-Ladedruck, Douaud-Eyzat gegen Handrechnung, Oktan-/Temperatur-/Zündeinfluss
+  auf das Klopfen, COV(p_mi), ECU-Ladedruck- und Klopfregelung, Schadensgrenzen gegen Handrechnung.
+
+Validierungsbericht (Phase 1 bis 5, automatisch erzeugt mit `npm run validate`):
+[`docs/validation-report.md`](docs/validation-report.md).
+
+Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`](docs/physik-annahmen.md).
+
+### Bekannte Grenzen (bewusst, werden in späteren Phasen geschlossen)
+
+- Keine Dissoziation im verbrannten Gas: Die Spitzentemperatur der verbrannten Zone liegt um ≈ 100–150 K zu hoch,
+  der Einfluss auf die Arbeit beträgt ≈ 1–2 %. Ein Gleichgewichtsmodell kommt mit dem NOx-Modell (Phase 6).
+- Zyklenschwankungen sind enthalten (Phase 5); Teilbrände und Zündaussetzer an der Mager-/Restgasgrenze entstehen
+  daraus noch nicht, das stationäre Wirkungsgradoptimum liegt deshalb weiterhin etwas magerer (λ ≈ 1,3–1,4) als real.
+- Rechenzeit: Der Vierzylinder mit vollständiger 1D-Abgasanlage (≈ 150 Gasknoten) braucht im Browser etwa das
+  3-Fache der Echtzeit, ein V8 etwa das 7-Fache (Sim-Faktor wird angezeigt). Ein Prüfstandslauf von 10 s
+  Simulationszeit dauert also etwa 30 s. Eine Portierung des Gasnetz-Kerns nach Rust/WASM ist für die
+  Desktop-Version (Tauri) vorgesehen.
+- Prüfstand: Innerhalb eines Arbeitsspiels ist die Drehzahl konstant (Drehschwingungen und Zwei-Massen-Schwungrad
+  werden nicht in die Wellendynamik zurückgeführt). Die Bremse ist ein Modell erster Ordnung; Wirbelstrom-Wärme
+  und Kühlwasser der Bremse werden nicht gerechnet.
+- Rollenprüfstand: Schlupf ist quasistatisch (keine Reifen-Relaxationslänge), Verzahnungsverluste sind lastabhängig
+  über einen konstanten Wirkungsgrad je Eingriff, Achsdynamik und Zurrgurte werden nicht berücksichtigt.
+- Rohrwandtemperaturen werden vorgegeben, nicht aus einem Wandwärmemodell berechnet.
+- Ventilfeder als Einmassenschwinger: Eigenschwingungen der Feder (Federschwingen, „surge“) sind nicht enthalten.
+- ECU: rechnet einmal je Arbeitsspiel (reale Steuergeräte segmentsynchron je Zylinder); innerhalb eines
+  Arbeitsspiels gelten für alle Zylinder dieselben Sollwerte, die Abschaltmuster wechseln je Arbeitsspiel.
+- Das Zündkennfeld der Saugmotor-Basiskalibrierung ist MBT; der Standardmotor klopft mit Super Plus 98 erst knapp
+  über MBT. Die Turbo-Kalibrierung ist klopfbegrenzt.
+- Aufladung: Die Strömungsmaschinen sind quasistationär (Kennfeld je Zeitschritt), nur Läufer und Greitzer-Leitung
+  sind dynamisch. Turbinen-Wirkungsgrad bei Stoßaufladung ohne Teilbeaufschlagungsverluste; das Pumpen bei
+  sehr niedriger Drehzahl (≤ 1500 min⁻¹ Volllast) kann stationär leicht schwingen statt einzurasten – wie am realen
+  Motor mit zu großem Verdichter.
+- Schadensmodell: konzentrierte Bauteiltemperaturen und Miner-Summen mit geschätzten Konstanten (offen in
+  `docs/physik-annahmen.md`); kein Rissfortschritt, keine Verschleißgeschichte über Stunden.
+- Leerlauf des Standardmotors bei ≈ 58 kPa: Mit der langen Seriennocke (240° @ 1 mm) und dem hohen Restgasanteil
+  bei kleiner Last (≈ 30–35 %) brennt das Gemisch im Modell sehr langsam (Verdünnungsterm der Flammengeschwindigkeit
+  nach Metghalchi & Keck, gültig bis ≈ 20 % Restgas). Reale Motoren leerlaufen bei 30–40 kPa. Nach dem Start schwingt
+  die Drehzahl über (volles Saugrohr bei der ersten Zündung) und findet in ≈ 5 s auf die Solldrehzahl. Die
+  Zyklenschwankung (Phase 5) streut jetzt mit dem Restgas; ein über Metghalchi & Keck hinaus gültiges
+  Restgas-Brennmodell (Teilbrand, Flammenlöschung) folgt in Phase 6.
+
+## Architektur
+
+```
+src/physics/        reines TypeScript, ohne UI-Abhängigkeit
+  thermo/           Spezies, Gemische, Luft, Kraftstoffe
+  combustion/       Produkte, Wiebe, Brenndauer-Modell, Klopfen, Zyklenschwankung
+  engine/           Geometrie, Nocken, Durchfluss, Woschni, Reibung, Gasnetz (1D), Zylinder,
+                    Motor-Simulation, Bauformen/Massenausgleich, Ventiltrieb, Sweeps
+  boost/            Verdichter, Turbine, Kompressor, Wastegate, Ladeluftkühler, Gesamtsystem
+  ecu/              Standalone-ECU: Kennfelder, Sensoren, Steuergerät, Kabelbaum (Aktoren)
+  dyno/             Prüfstand, Bremse, Regler, Fahrzeug, Thermik, Korrektur
+  validation/       Validierung gegen Theorie und Bericht
+  __tests__/        Vitest
+src/worker/         Web Worker (Physik läuft nicht im UI-Thread)
+src/state/          Zustand-Store
+src/ui/             React-Komponenten, uPlot-Diagramme
+src/storage/        IndexedDB
+```
+
+Einheiten intern: SI (Pa, K, m, kg, s, J). Winkel: 0° = Zünd-OT, ein Arbeitsspiel läuft von −360° bis +360°.

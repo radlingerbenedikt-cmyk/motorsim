@@ -1,0 +1,10 @@
+import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { reportToMarkdown } from '../src/physics/validation/theory';
+import { runFullValidation } from '../src/physics/validation/report';
+const r = runFullValidation((m, f) => process.stderr.write(`[${(f * 100).toFixed(0)}%] ${m}\n`));
+const md = reportToMarkdown(r);
+mkdirSync('docs', { recursive: true });
+writeFileSync('docs/validation-report.md', md);
+rmSync('docs/validation-phase1.md', { force: true });
+console.log(md);
+process.exit(r.failed > 0 ? 1 : 0);

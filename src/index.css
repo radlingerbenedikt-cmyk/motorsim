@@ -1,0 +1,22 @@
+@import 'tailwindcss';
+
+@layer components {
+  .btn {
+    @apply rounded border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:border-amber-400 disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply rounded bg-amber-500 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40;
+  }
+  .panel {
+    @apply rounded-md border border-slate-800 bg-slate-900 p-2;
+  }
+}
+
+html, body, #root { height: 100%; margin: 0; }
+body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
+
+/* uPlot on dark background */
+.uplot-dark .u-title { color: #e2e8f0; font-size: 12px; font-weight: 500; }
+.uplot-dark .u-legend { color: #cbd5e1; font-size: 11px; }
+.uplot-dark .u-legend .u-marker { border-radius: 2px; }
+.uplot-dark .u-select { background: rgba(245, 158, 11, 0.15); }

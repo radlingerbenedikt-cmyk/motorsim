@@ -1,0 +1,56 @@
+/**
+ * Speed controller of the dynamometer (n-constant / ramp mode).
+ *
+ * Plant seen by the controller: shaft inertia J (integrator) in series with the
+ * field lag of the eddy-current brake τ:   G(s) = 1 / (J·s·(1 + τ·s)).
+ * PI controller tuned with the symmetric optimum (Kessler 1958; Föllinger,
+ * "Regelungstechnik", ch. 9), which is the standard design for an integrating plant
+ * with one dominant lag:
+ *   K_p = J / (a·τ),   T_i = a²·τ,   K_i = K_p / T_i
+ * crossover ω_c = 1/(a·τ), phase margin φ = arcsin((a² − 1)/(a² + 1)); a = 2.5 → 46°.
+ * Discrete form with conditional integration (anti-windup by clamping):
+ *   e = ω_set − ω  (positive → shaft too slow → LESS brake torque)
+ *   T_cmd = T_ff − (K_p·e + K_i·∫e dt),  T_ff = −J·dω_set/dt (ramp feed-forward)
+ * With integral action and a ramp set point the loop is of type 2: no steady error on
+ * a constant-rate ramp (Martyr & Plint ch. 9, dynamometer control modes).
+ */
+export interface SpeedControllerInput {
+  /** symmetric-optimum factor a (> 1; larger = slower, better damped) [-] */
+  a: number;
+}
+
+export const DEFAULT_SPEED_CONTROLLER: SpeedControllerInput = { a: 2.5 };
+
+export class SpeedController {
+  private integral = 0;
+  kp: number;
+  ki: number;
+  readonly J: number;
+  constructor(p: SpeedControllerInput, J: number, tau: number) {
+    this.J = J;
+    const a = Math.max(p.a, 1.2);
+    const t = Math.max(tau, 0.01);
+    this.kp = J / (a * t);
+    this.ki = this.kp / (a * a * t);
+  }
+
+  reset(integralTorque = 0) {
+    // integral state expressed so that the initial command equals integralTorque
+    this.integral = this.ki > 0 ? -integralTorque / this.ki : 0;
+  }
+
+  /**
+   * @returns brake torque command [Nm], limited to [0, Tmax]
+   */
+  update(omegaSet: number, omega: number, alphaSet: number, Tmax: number, dt: number): number {
+    const e = omegaSet - omega;
+    const ff = -this.J * alphaSet;
+    const raw = ff - this.kp * e - this.ki * (this.integral + e * dt);
+    // conditional integration: freeze the integrator while saturated in the direction of e
+    const satLow = raw <= 0 && e > 0;
+    const satHigh = raw >= Tmax && e < 0;
+    if (!satLow && !satHigh) this.integral += e * dt;
+    const out = ff - this.kp * e - this.ki * this.integral;
+    return Math.min(Math.max(out, 0), Tmax);
+  }
+}

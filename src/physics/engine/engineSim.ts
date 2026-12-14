@@ -1,0 +1,1356 @@
+/**
+ * Crank-angle resolved multi-cylinder engine simulation (Phase 2).
+ *
+ * Topology (built from the configuration):
+ *
+ *   ambient ─ inlet pipe ─ air box ─(filter ζ)─ duct ─ THROTTLE ─ plenum
+ *   plenum ─ runner_i (1D) ─ intake valves_i ─ CYLINDER_i ─ exhaust valves_i
+ *   ─ primary_i (1D) ─ [secondary (4-2-1)] ─ collector(bank) ─ [Y] ─ down pipe
+ *   ─ catalyst (ζ) ─ mid pipe ─ silencer (ζ) ─ tail pipe ─ ambient
+ *
+ * Components with zero length/volume are left out, which reproduces the Phase-1
+ * filling-and-emptying model (throttle → 0D plenum → valves → 0D manifold → C_D·A).
+ *
+ * Each cylinder runs on its own local crank angle θ_i = θ − φ_fire,i (firing
+ * angles from the crank layout and firing order, layout.ts). The gas network is
+ * advanced with sub-steps limited by the CFL condition of the pipes and by the
+ * mass moved through the quasi-steady valves.
+ *
+ * Fuel (PFI), two fuel systems:
+ *  - ideal test-bench fuelling (no ECU, engine characterisation): closed-valve
+ *    injection into the intake port; the fuel mass per cycle follows the dry fresh
+ *    air the cylinder inducted in its previous cycle at the target λ;
+ *  - ECU-driven (setControl): the injected mass per cylinder comes from the injector
+ *    model (injector.ts) for the pulse width the ECU commands. The fuel passes the
+ *    port wall film and the cold-wall vaporisation loss (fuelFilm.ts), spark advance
+ *    and spark enable are set per cylinder. λ is then a result, not an input.
+ *
+ * Wide-band λ: the cycle-mean composition of each bank collector (sensor position
+ * after the merge) evaluated by the oxygen balance (products.ts: sampleLambda).
+ *
+ * Crank torque of cylinder i (Heywood ch. 2; Pischinger "Verbrennungsmotoren" –
+ * Kurbeltrieb):
+ *   T_i = [ −(p_i − p_crankcase)·A_p − m_osc·ω²·d²x/dφ² ] · dx/dφ
+ * Free mass forces and cyclic irregularity: layout.ts.
+ */
+import { BoostSystem, type BoostResult } from '../boost/system';
+import type { BoostCommand } from '../boost/config';
+import { makeRng } from '../combustion/knock';
+import { reactProducts, sampleLambda } from '../combustion/products';
+import { airComposition } from '../thermo/air';
+import { buildFuel, FUELS, liquidFuelEnthalpy, type FuelModel } from '../thermo/fuels';
+import { makeThermoContext, newComposition, totalMass, type Composition, type ThermoContext } from '../thermo/mixture';
+import { CO2, FUEL, H2O, MOLAR_MASS_FIXED, N2, NSPEC, O2 } from '../thermo/species';
+import { makeCam, valveLift, valveTiming, type CamInput, type ValveInput, type ValveTiming } from './cam';
+import type { EngineConfig, OperatingPoint, PipeInput, SimSettings } from './config';
+import { DEFAULT_SETTINGS } from './config';
+import { Cylinder, type BurnInfo, type CylAcc, type TestMode } from './cylinder';
+import { interp1, orificeMassFlow, throttleArea } from './flow';
+import { chenFlynnFmep } from './friction';
+import { filmEvaporation, filmParameters, type FilmParams } from './fuelFilm';
+import { cylVolume, makeGeometry, meanPistonSpeed, pistonD2xDphi2, pistonDxDphi, type Geometry } from './geometry';
+import { cyclicIrregularity, firingAngles, freeMassForces, type BalanceResult, type FiringResult } from './layout';
+import { GasNetwork, type GasNode, type Link, type OrificeLink } from './network';
+import {
+  DEFAULT_VVA_STATE,
+  effectiveCam,
+  tableLift,
+  valveDynamics,
+  valvePistonClearance,
+  type ClearanceResult,
+  type ValveDynamicsResult,
+} from './valvetrain';
+
+export type { TestMode } from './cylinder';
+
+/* ------------------------------------------------------------------ */
+/* Results                                                              */
+/* ------------------------------------------------------------------ */
+
+export const TRACE_CHANNELS = [
+  'theta',
+  'p',
+  'V',
+  'T',
+  'Tu',
+  'Tb',
+  'xb',
+  'liftI',
+  'liftE',
+  'camLiftI',
+  'camLiftE',
+  'mdotI',
+  'mdotE',
+  'pPlenum',
+  'pPort',
+  'pExh',
+  'pCollector',
+  'hrr',
+  'qWall',
+  'torque',
+  'pCharge',
+  'turboRpm',
+] as const;
+export type TraceChannel = (typeof TRACE_CHANNELS)[number];
+export type Trace = Record<TraceChannel, Float64Array>;
+
+export interface CylinderResult {
+  index: number;
+  fireAngle: number;
+  imepNet: number;
+  imepGross: number;
+  pMax: number;
+  thetaPMax: number;
+  ca50: number;
+  mTrapped: number;
+  residual: number;
+  lambdaTrapped: number;
+  /** dry air inducted [kg/cycle] */
+  air: number;
+  volEff: number;
+  TexhValve: number;
+  Qwall: number;
+  /** knock: onset angle [°KW] (NaN: none), intensity MAPO [Pa], Livengood–Wu integral, octane index */
+  knockOnset: number;
+  mapo: number;
+  knockIntegral: number;
+  octaneIndex: number;
+}
+
+export interface ValvetrainResult {
+  floatRpmI: number;
+  floatRpmE: number;
+  maxSeparationI: number;
+  maxSeparationE: number;
+  maxBounceI: number;
+  maxBounceE: number;
+  clearanceI: ClearanceResult;
+  clearanceE: ClearanceResult;
+  springForceMaxI: number;
+  springForceMaxE: number;
+  timing1mm: ValveTiming;
+  timing050: ValveTiming;
+  vtecHigh: boolean;
+}
+
+export interface EngineResult {
+  nCyl: number;
+  /** total displacement [m³] */
+  displacement: number;
+  /** net indicated work per cycle, all cylinders [J] */
+  Wnet: number;
+  Wgross: number;
+  imepNet: number;
+  imepGross: number;
+  /** pumping mep (imep_g − imep_n) [Pa] */
+  pmep: number;
+  fmep: number;
+  bmep: number;
+  /** engine brake torque [Nm] */
+  torque: number;
+  /** engine brake power [W] */
+  power: number;
+  /** dry air per cycle, all cylinders [kg] */
+  mAir: number;
+  /** fuel that entered the gas (burned or unburned) per cycle [kg] */
+  mFuel: number;
+  /** fuel injected per cycle, all cylinders [kg] (= consumption) */
+  mFuelInjected: number;
+  /** liquid fuel lost on cold walls per cycle (HC / oil dilution) [kg] */
+  mFuelLost: number;
+  /** wall-film inventory, all ports [kg] */
+  filmMass: number;
+  /** wide-band λ at the collector of each bank (cycle mean) */
+  lambdaExhaust: number[];
+  /** cylinders that did not burn in this cycle (spark cut or misfire) */
+  misfires: number;
+  /** volumetric efficiency, dry air, ambient density reference (Heywood ch. 2) */
+  volEff: number;
+  volEffPlenum: number;
+  /** cylinder means */
+  mTrapped: number;
+  residual: number;
+  T_IVC: number;
+  p_IVC: number;
+  /** maximum over cylinders */
+  pMax: number;
+  thetaPMax: number;
+  TMax: number;
+  TbMax: number;
+  TuMax: number;
+  /** mass-averaged temperature through the exhaust valves (cylinder mean) [K] */
+  TexhValve: number;
+  /** mass-flow-weighted gas temperature leaving the collector(s) (EGT sensor) [K] */
+  Texh: number;
+  TexhManifoldMean: number;
+  pPlenumMean: number;
+  pExhMean: number;
+  Qwall: number;
+  Qfuel: number;
+  etaIndicatedGross: number;
+  etaIndicatedNet: number;
+  etaBrake: number;
+  bsfc: number;
+  isfc: number;
+  lambdaTrapped: number;
+  /** burn data of cylinder 1 */
+  burn: BurnInfo;
+  energyClosure: number;
+  massClosure: number;
+  cylinders: CylinderResult[];
+  firing: FiringResult;
+  balance: BalanceResult;
+  /** Ungleichförmigkeitsgrad δ = ΔE/(J ω²) */
+  irregularity: number;
+  /** torque fluctuation energy ΔE [J] */
+  deltaE: number;
+  /** peak-to-peak instantaneous torque [Nm] */
+  torquePeakToPeak: number;
+  valvetrain: ValvetrainResult;
+  /** wall-clock time / real time of the simulated cycle */
+  simFactor: number;
+  cycleMs: number;
+  nodes: number;
+  /** cylinder 1 + engine channels (global angle = cylinder-1 angle) */
+  trace: Trace | null;
+  /** cylinder pressures on the global angle grid */
+  cylP: Float64Array[] | null;
+  /** charging system (null: naturally aspirated) */
+  boost: BoostResult | null;
+  /** supercharger drive (crankshaft) mean torque [Nm] */
+  superchargerTorque: number;
+  /** largest knock intensity of the cycle [Pa] and number of knocking cylinders */
+  mapoMax: number;
+  knockCount: number;
+}
+
+/* ------------------------------------------------------------------ */
+
+interface ValveSet {
+  liftI: (theta: number) => number;
+  liftE: (theta: number) => number;
+  camI: (theta: number) => number;
+  camE: (theta: number) => number;
+  info: ValvetrainResult;
+}
+
+interface CylPorts {
+  intake: OrificeLink;
+  exhaust: OrificeLink;
+  port: GasNode;
+  exhPort: GasNode;
+}
+
+/** Actuator commands of an ECU for the next cycle (ECU-driven fuel system). */
+export interface EngineControl {
+  /** injected fuel mass per cylinder [kg] (from the injector model) */
+  fuel: number[];
+  /** injection duration per cylinder [°KW] */
+  injAngle: number[];
+  /** end of injection [°KW before gas-exchange TDC] */
+  eoi: number;
+  /** spark advance per cylinder [°KW BTDC] */
+  spark: number[];
+  /** spark enabled per cylinder */
+  ignite: boolean[];
+}
+
+/** max. fraction of a node mass moved by one valve flow per sub-step */
+export let FRAC_LIMIT = 0.08;
+export function setFracLimit(f: number) {
+  FRAC_LIMIT = f;
+}
+
+export class EngineSim {
+  readonly cfg: EngineConfig;
+  op: OperatingPoint;
+  readonly settings: SimSettings;
+  readonly test: TestMode;
+  readonly geo: Geometry;
+  readonly fuel: FuelModel;
+  readonly ctx: ThermoContext;
+  readonly net: GasNetwork;
+  readonly cyls: Cylinder[] = [];
+  readonly ports: CylPorts[] = [];
+  readonly firing: FiringResult;
+  readonly nCyl: number;
+
+  private ambIn!: GasNode;
+  private ambOut!: GasNode;
+  plenum!: GasNode;
+  collectors: GasNode[] = [];
+  private throttle!: OrificeLink;
+  /** leak orifices of the cylinders (damage) */
+  private leaks: OrificeLink[] = [];
+  private leakArea: number[] = [];
+  /** charging system (turbo / supercharger), null for naturally aspirated engines */
+  boost: BoostSystem | null = null;
+  private inletLinks = new Set<Link>();
+  private outletLinks = new Set<Link>();
+  private egtLinks = new Set<Link>();
+  private valveLinkMap = new Map<Link, { cyl: number; intake: boolean }>();
+  private readonly yAir: Composition;
+  private dryAirFracAmb = 0.98;
+  /** dry-air share of the fresh (humid air) charge */
+  private dryFracHumid = 0.99;
+  private valves!: ValveSet;
+  private valveKey = '';
+  /** fuel to inject per cylinder this cycle [kg] and air estimate */
+  private fuelPlan: number[] = [];
+  private airLast: number[] = [];
+  /** closed-loop λ correction factor per cylinder */
+  private lambdaCorr: number[] = [];
+  /** injection into the plenum with the throttle air flow (no runners: single point) */
+  private tbi = false;
+  private hFuel = 0;
+  /** ECU commands (null: ideal test-bench fuelling) */
+  private control: EngineControl | null = null;
+  /** wall-film mass per port [kg] */
+  private film: number[] = [];
+  /** port wall temperature (≈ coolant temperature) [K] */
+  private portWallT = 363;
+  private pManLast = 1e5;
+  private filmP: FilmParams = { X: 0.3, tau: 0.1, liquidLoss: 0 };
+  private injected = 0;
+  private lost = 0;
+  private prevLocal: number[] = [];
+  private lastAcc: (CylAcc | null)[] = [];
+  private lastBurn: BurnInfo[] = [];
+  private acc = { hIn: 0, hOut: 0, air: 0, fuel: 0, hFuel: 0, mIn: 0, mOut: 0, mOutT: 0, egtM: 0, egtMT: 0 };
+  cycles = 0;
+
+  constructor(cfg: EngineConfig, op: OperatingPoint, settings: SimSettings = DEFAULT_SETTINGS, test: TestMode = {}) {
+    this.cfg = cfg;
+    this.op = { ...op, ambient: { ...op.ambient }, vva: { ...(op.vva ?? DEFAULT_VVA_STATE) } };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this.test = test;
+    this.geo = makeGeometry(cfg.geometry);
+    const spec = FUELS[cfg.fuelId];
+    if (!spec) throw new Error(`Unbekannter Kraftstoff ${cfg.fuelId}`);
+    this.fuel = buildFuel(spec);
+    this.ctx = makeThermoContext(this.fuel);
+    this.firing = firingAngles(cfg.layout);
+    if (!this.firing.valid) throw new Error(this.firing.message);
+    this.nCyl = cfg.layout.cylinders.length;
+    this.yAir = airComposition(op.ambient.T, op.ambient.p, op.ambient.rh);
+    this.updateAirFractions();
+    this.net = new GasNetwork(this.ctx);
+    this.build();
+    this.updateValves();
+    this.initState();
+    this.net.observer = (l, from, to, dm, dU, dmb, y) => this.observe(l, from, to, dm, dU, dmb, y);
+    for (const l of [...this.inletLinks, ...this.outletLinks, ...this.egtLinks, ...this.valveLinkMap.keys(), this.throttle]) l.observe = true;
+  }
+
+  private updateAirFractions() {
+    const y = this.yAir;
+    this.dryAirFracAmb = y[O2] + y[N2];
+    this.dryFracHumid = (y[O2] + y[N2]) / (y[O2] + y[N2] + y[H2O]);
+  }
+
+  /* ---------------- network construction ---------------- */
+
+  private build() {
+    const cfg = this.cfg;
+    const net = this.net;
+    const ia = cfg.intake;
+    const ex = cfg.exhaust;
+    const dx = this.settings.cellFactor * this.geo.bore;
+    const vol = (name: string, V: number, Tw: number, h: number, A?: number) =>
+      net.addNode(name, 'volume', V, { wallArea: A ?? 6 * Math.pow(V, 2 / 3), Twall: Tw, hWall: h });
+    const pipe = (name: string, p: PipeInput, Tw: number, dxx = dx) => ({ name, length: p.length, diameter: p.diameter, Twall: Tw, dx: dxx });
+    const Tamb = this.op.ambient.T;
+
+    this.ambIn = net.addNode('Umgebung (Ansaug)', 'boundary', 1);
+    this.ambOut = net.addNode('Umgebung (Abgas)', 'boundary', 1);
+
+    // ---- intake ----
+    let upstream: GasNode = this.ambIn;
+    if (ia.airboxVolume > 0) {
+      const box = vol('Luftfilterkasten', ia.airboxVolume, Tamb, 10);
+      if (ia.inlet.length > 0) {
+        const c = net.addPipe({ ...pipe('Ansaugschnorchel', ia.inlet, Tamb), zetaIn: 0.3 }, this.ambIn, box);
+        for (const l of net.links) if (l.a === this.ambIn && l.b === c[0]) this.inletLinks.add(l);
+      } else {
+        const A = (Math.PI * ia.inlet.diameter ** 2) / 4;
+        this.inletLinks.add(net.addInertial(this.ambIn, box, A, 0.05, 0, ia.inlet.diameter, 0.5, 1));
+      }
+      upstream = box;
+    }
+    if (ia.duct.length > 0) {
+      const before = net.links.length;
+      const c = net.addPipe({ ...pipe('Ansaugrohr', ia.duct, ia.wallTemp), zetaIn: ia.airboxVolume > 0 ? ia.filterZeta : 0.3 }, upstream, null);
+      if (upstream === this.ambIn) for (const l of net.links.slice(before)) if (l.a === this.ambIn) this.inletLinks.add(l);
+      upstream = c[c.length - 1];
+    }
+    if (cfg.boost && cfg.boost.kind !== 'none') {
+      const before = net.links.length;
+      this.boost = new BoostSystem(cfg.boost, net);
+      this.boost.target = this.op.boostTarget ?? null;
+      upstream = this.boost.buildIntake(upstream, Tamb, ia.wallTemp);
+      for (const l of net.links.slice(before)) if (l.a === this.ambIn) this.inletLinks.add(l);
+    }
+    this.plenum = vol('Sammler', ia.plenumVolume, ia.wallTemp, ia.hWall, ia.wallArea);
+    this.throttle = net.addOrifice(upstream, this.plenum, 0);
+    if (upstream === this.ambIn) this.inletLinks.add(this.throttle);
+    const bov = this.boost?.attachBov(this.plenum, this.ambOut);
+    if (bov && bov.b === this.ambOut) this.outletLinks.add(bov);
+
+    // ---- cylinders ----
+    for (let i = 0; i < this.nCyl; i++) {
+      const node = net.addNode(`Zylinder ${i + 1}`, 'cylinder', cylVolume(this.geo, -360));
+      this.cyls.push(new Cylinder(i, node, this.geo, cfg, this.ctx, this.fuel, this.firing.fireAngles[i], this.test));
+      // leak path of a damaged cylinder (piston hole, burnt valve, head gasket) to the
+      // crankcase/atmosphere, closed while the engine is intact (damage.ts)
+      const leak = net.addOrifice(node, this.ambOut, 0);
+      this.leaks.push(leak);
+      this.outletLinks.add(leak);
+    }
+
+    // runners + intake valves
+    const intakeLinks: OrificeLink[] = [];
+    const ports: GasNode[] = [];
+    for (let i = 0; i < this.nCyl; i++) {
+      let port = this.plenum;
+      if (ia.runner.length > 0) {
+        const c = net.addPipe({ ...pipe(`Saugrohr ${i + 1}`, ia.runner, ia.wallTemp), zetaIn: ia.bellmouthZeta }, this.plenum, null);
+        port = c[c.length - 1];
+      }
+      ports.push(port);
+      const l = net.addOrifice(port, this.cyls[i].node, 0);
+      intakeLinks.push(l);
+      this.valveLinkMap.set(l, { cyl: i, intake: true });
+    }
+
+    // ---- exhaust ----
+    const groups = new Map<number, number[]>();
+    cfg.layout.cylinders.forEach((c, i) => {
+      const s = Math.sign(cfg.layout.bankAngles[c.bank] ?? 0);
+      if (!groups.has(s)) groups.set(s, []);
+      groups.get(s)!.push(i);
+    });
+    // turbine inlets: twin-scroll housings / parallel turbochargers on one bank get
+    // two manifold groups, cylinders alternating in the firing order (e.g. R4
+    // 1-3-4-2: scrolls 1+4 and 2+3, 360° apart → no pulse interference)
+    let groupList = [...groups.entries()].sort((a, b) => a[0] - b[0]).map((g) => g[1]);
+    const split = this.boost ? this.boost.scrollsPerBank(groupList.length) : 1;
+    if (split > 1) {
+      const fa = this.firing.fireAngles;
+      groupList = groupList.flatMap((m) => {
+        const order = [...m].sort((a, b) => fa[a] - fa[b]);
+        return [order.filter((_, k) => k % 2 === 0), order.filter((_, k) => k % 2 === 1)];
+      });
+    }
+    const exhLinks: OrificeLink[] = new Array(this.nCyl);
+    const exhPorts: GasNode[] = new Array(this.nCyl);
+    const collectors: GasNode[] = [];
+    let gi = 0;
+    for (const members of groupList) {
+      const name = split > 1 ? `Krümmer Flut ${gi + 1}` : groupList.length > 1 ? `Sammelrohr Bank ${gi + 1}` : 'Abgaskrümmer/Sammler';
+      const coll = vol(name, ex.collectorVolume / split, ex.wallTemp, ex.hWall, ex.wallArea / split);
+      collectors.push(coll);
+      // primaries
+      const primEnds: GasNode[] = new Array(this.nCyl);
+      for (const i of members) {
+        let first: GasNode = coll;
+        if (ex.primary.length > 0) {
+          const c = net.addPipe(pipe(`Krümmerrohr ${i + 1}`, ex.primary, ex.wallTemp), null, null);
+          first = c[0];
+          primEnds[i] = c[c.length - 1];
+        }
+        const l = net.addOrifice(this.cyls[i].node, first, 0);
+        exhLinks[i] = l;
+        exhPorts[i] = first;
+        this.valveLinkMap.set(l, { cyl: i, intake: false });
+      }
+      if (ex.primary.length > 0) {
+        const pairs = ex.manifold === '4-2-1' ? this.pairCylinders(members) : null;
+        const Ap = (Math.PI * ex.primary.diameter ** 2) / 4;
+        const dxp = ex.primary.length / Math.max(1, Math.round(ex.primary.length / dx));
+        if (pairs && ex.secondary.length > 0) {
+          for (const pr of pairs) {
+            const sec = net.addPipe(pipe(`Sekundärrohr ${pr.map((k) => k + 1).join('-')}`, ex.secondary, ex.wallTemp), null, coll);
+            for (const i of pr) net.joinEnd(primEnds[i], sec[0], Ap, dxp, ex.primary.diameter, undefined, false);
+          }
+        } else {
+          for (const i of members) net.joinEnd(primEnds[i], coll, Ap, dxp, ex.primary.diameter, undefined, false);
+        }
+      }
+      gi++;
+    }
+    this.collectors = collectors;
+
+    const chain = (from: GasNode, tag: string) => {
+      if (ex.downpipe.length <= 0) {
+        const l = net.addOrifice(from, this.ambOut, ex.systemCdA);
+        this.outletLinks.add(l);
+        return;
+      }
+      const dxr = 2 * dx;
+      const dp = net.addPipe(pipe(`Hosenrohr${tag}`, ex.downpipe, ex.wallTemp), from, null);
+      let last = dp[dp.length - 1];
+      const Adp = (Math.PI * ex.downpipe.diameter ** 2) / 4;
+      const dxd = ex.downpipe.length / dp.length;
+      if (ex.catVolume > 0) {
+        const cat = vol(`Katalysator${tag}`, ex.catVolume, ex.wallTempRear + 150, 40);
+        // pressure loss of the substrate: ζ on the down-pipe velocity + expansion loss
+        net.joinEnd(last, cat, Adp, dxd, ex.downpipe.diameter, 1 + ex.catZeta, false);
+        last = cat;
+      }
+      if (ex.midpipe.length > 0) {
+        const mp = net.addPipe(pipe(`Mittelrohr${tag}`, ex.midpipe, ex.wallTempRear, dxr), last, null);
+        last = mp[mp.length - 1];
+      }
+      if (ex.mufflerVolume > 0) {
+        const mu = vol(`Schalldämpfer${tag}`, ex.mufflerVolume, ex.wallTempRear - 150, 20);
+        const Am = (Math.PI * ex.midpipe.diameter ** 2) / 4;
+        net.joinEnd(last, mu, Am, ex.midpipe.length > 0 ? ex.midpipe.length / Math.max(1, Math.round(ex.midpipe.length / dxr)) : dxd, ex.midpipe.diameter, 1 + ex.mufflerZeta, false);
+        last = mu;
+      }
+      const before = net.links.length;
+      if (ex.tailpipe.length > 0) {
+        net.addPipe(pipe(`Endrohr${tag}`, ex.tailpipe, ex.wallTempRear - 200, dxr), last, this.ambOut);
+      } else {
+        const A = (Math.PI * ex.downpipe.diameter ** 2) / 4;
+        net.addInertial(last, this.ambOut, A, 0.05, 0, ex.downpipe.diameter, 1, 0.5);
+      }
+      for (const l of net.links.slice(before)) if (l.b === this.ambOut) this.outletLinks.add(l);
+    };
+    const markEgt = (from: GasNode, start: number) => {
+      for (const l of net.links.slice(start)) if (l.a === from) this.egtLinks.add(l);
+    };
+    if (this.boost?.hasTurbo) {
+      // turbine(s) + wastegate(s); EGT sensor in front of the turbine
+      const s0 = net.links.length;
+      const out = this.boost.buildExhaust(collectors, ex.wallTemp, ex.hWall);
+      for (const c of collectors) markEgt(c, s0);
+      chain(out, '');
+    } else if (collectors.length > 1 && ex.bankJoin === 'Y') {
+      const y = vol('Y-Rohr', Math.max(ex.collectorVolume, 0.2e-3), ex.wallTemp, ex.hWall);
+      const Ad = (Math.PI * ex.downpipe.diameter ** 2) / 4;
+      for (const c of collectors) {
+        const s = net.links.length;
+        net.addInertial(c, y, Ad, 0.15, 0.15, ex.downpipe.diameter, 0.5, 0.5);
+        markEgt(c, s);
+      }
+      chain(y, '');
+    } else {
+      collectors.forEach((c, k) => {
+        const s = net.links.length;
+        chain(c, collectors.length > 1 ? ` ${k + 1}` : '');
+        markEgt(c, s);
+      });
+    }
+
+    for (let i = 0; i < this.nCyl; i++) {
+      this.ports.push({ intake: intakeLinks[i], exhaust: exhLinks[i], port: ports[i], exhPort: exhPorts[i] });
+    }
+  }
+
+  /** 4-2-1 pairing: cylinders firing 360° apart share a secondary pipe */
+  private pairCylinders(members: number[]): number[][] | null {
+    const fa = this.firing.fireAngles;
+    const left = [...members];
+    const pairs: number[][] = [];
+    while (left.length >= 2) {
+      const a = left.shift()!;
+      let best = -1;
+      let bestErr = Infinity;
+      left.forEach((b, k) => {
+        const d = Math.abs((((fa[b] - fa[a]) % 720) + 720) % 720 - 360);
+        if (d < bestErr) {
+          bestErr = d;
+          best = k;
+        }
+      });
+      pairs.push([a, left.splice(best, 1)[0]]);
+    }
+    if (left.length) pairs.push([left[0]]);
+    return pairs;
+  }
+
+  /* ---------------- valves ---------------- */
+
+  private camFor(kind: 'intake' | 'exhaust'): CamInput {
+    const v = kind === 'intake' ? this.cfg.intakeValve : this.cfg.exhaustValve;
+    return effectiveCam(kind, v.cam, this.cfg.valvetrain.vva, this.op.vva ?? DEFAULT_VVA_STATE, this.op.rpm);
+  }
+
+  /** (re)computes valve lift tables when speed or VVA changed */
+  private updateValves() {
+    const vt = this.cfg.valvetrain;
+    const ci = this.camFor('intake');
+    const ce = this.camFor('exhaust');
+    const key = JSON.stringify([ci, ce, vt.dynamics ? this.op.rpm : 0]);
+    if (key === this.valveKey) return;
+    this.valveKey = key;
+    const pi = makeCam('intake', ci);
+    const pe = makeCam('exhaust', ce);
+    const di: ValveDynamicsResult = valveDynamics(pi, vt.springI, this.op.rpm);
+    const de: ValveDynamicsResult = valveDynamics(pe, vt.springE, this.op.rpm);
+    const dyn = vt.dynamics;
+    this.valves = {
+      liftI: dyn ? (t) => tableLift(di, t) : (t) => valveLift(pi, t),
+      liftE: dyn ? (t) => tableLift(de, t) : (t) => valveLift(pe, t),
+      camI: (t) => valveLift(pi, t),
+      camE: (t) => valveLift(pe, t),
+      info: {
+        floatRpmI: di.floatRpm,
+        floatRpmE: de.floatRpm,
+        maxSeparationI: dyn ? di.maxSeparation : 0,
+        maxSeparationE: dyn ? de.maxSeparation : 0,
+        maxBounceI: dyn ? di.maxBounce : 0,
+        maxBounceE: dyn ? de.maxBounce : 0,
+        clearanceI: valvePistonClearance(this.geo, di, vt.springI),
+        clearanceE: valvePistonClearance(this.geo, de, vt.springE),
+        springForceMaxI: di.springForceMax,
+        springForceMaxE: de.springForceMax,
+        timing1mm: valveTiming(pi, pe, 0.001),
+        timing050: valveTiming(pi, pe, 0.00127),
+        vtecHigh: vt.vva.vtec && this.op.rpm >= vt.vva.vtecSwitchRpm,
+      },
+    };
+    if (!dyn) {
+      // clearance with the kinematic lift
+      const kin = (p: ReturnType<typeof makeCam>, d: ValveDynamicsResult): ValveDynamicsResult => {
+        const lift = new Float64Array(d.lift.length);
+        for (let i = 0; i < lift.length; i++) lift[i] = valveLift(p, -360 + i * d.step);
+        return { ...d, lift };
+      };
+      this.valves.info.clearanceI = valvePistonClearance(this.geo, kin(pi, di), vt.springI);
+      this.valves.info.clearanceE = valvePistonClearance(this.geo, kin(pe, de), vt.springE);
+    }
+  }
+
+  private valveCdA(v: ValveInput, lift: number, reverse: boolean): number {
+    if (lift <= 0) return 0;
+    const cf = interp1(v.flowTable.lOverD, v.flowTable.cf, lift / v.diameter);
+    const A = v.count * cf * Math.PI * v.diameter * v.diameter * 0.25;
+    return reverse ? A * v.reverseFactor : A;
+  }
+
+  /* ---------------- state ---------------- */
+
+  /** Wall-temperature shift from the coolant/oil temperatures (dyno thermal model) [K]. */
+  setWallOffsets(coolant: number, oil: number) {
+    for (const c of this.cyls) {
+      c.wallOffset.coolant = coolant;
+      c.wallOffset.oil = oil;
+    }
+  }
+
+  /** Port wall temperature for the fuel film (≈ coolant temperature) [K]. */
+  setPortWallTemp(T: number) {
+    this.portWallT = T;
+  }
+
+  /**
+   * ECU-driven fuel system and ignition for the following cycles (null: back to the
+   * ideal test-bench fuelling). With `initFilm` the port wall films are set to their
+   * steady-state inventory for the commanded fuel (warm start from a running engine):
+   * m_f = X·m_inj / (1 − e^(−T_cycle/τ)).
+   */
+  setControl(c: EngineControl | null, initFilm = false) {
+    this.control = c;
+    if (c && initFilm) {
+      const fp = filmParameters(this.pManLast, this.portWallT, this.op.rpm);
+      const Tc = 120 / this.op.rpm;
+      for (let i = 0; i < this.nCyl; i++) {
+        const mDirect = c.fuel[i] * (1 - Math.min(fp.liquidLoss, 1 - fp.X));
+        this.film[i] = (fp.X * c.fuel[i] * (mDirect > 0 ? 1 : 0)) / (1 - Math.exp(-Tc / fp.tau));
+      }
+    }
+  }
+
+  /**
+   * Cycle-to-cycle variation of the combustion (knock.ts: ccvSigma) with a seeded
+   * random source per cylinder; null switches back to the mean cycle (steady-state
+   * analysis, sweeps). Used by the dyno, where knock then occurs stochastically.
+   */
+  setCycleVariation(seed: number | null) {
+    this.cyls.forEach((c, i) => (c.rng = seed === null ? null : makeRng(seed * 7919 + i * 104729 + 1)));
+  }
+
+  /**
+   * Damage effects (damage.ts): leak C_D·A per cylinder [m²] and seized turbochargers.
+   */
+  applyDamage(leaks: number[], turboSeized: boolean[]) {
+    leaks.forEach((a, i) => {
+      this.leakArea[i] = a;
+    });
+    this.boost?.turbos.forEach((u, k) => {
+      if (turboSeized[k]) u.seized = true;
+    });
+  }
+
+  /** Boost actuator commands from an ECU (disables the test-bench actuator rules). */
+  setBoostCommand(c: Partial<BoostCommand> | null) {
+    if (!this.boost) return;
+    if (c) {
+      this.boost.auto = false;
+      this.boost.setCommand(c);
+    } else this.boost.auto = true;
+  }
+
+  /** Current wall-film parameters (X, τ, liquid loss) of the ports. */
+  get filmState(): FilmParams & { mass: number[] } {
+    return { ...this.filmP, mass: [...this.film] };
+  }
+
+  /** Change the operating point keeping the current gas state (warm start). */
+  setOperatingPoint(op: OperatingPoint) {
+    const a = op.ambient;
+    const ambChanged = a.p !== this.op.ambient.p || a.T !== this.op.ambient.T || a.rh !== this.op.ambient.rh;
+    this.op = { ...op, ambient: { ...a }, vva: { ...(op.vva ?? DEFAULT_VVA_STATE) } };
+    if (this.boost) this.boost.target = op.boostTarget ?? null;
+    if (ambChanged) {
+      this.yAir.set(airComposition(a.T, a.p, a.rh));
+      this.updateAirFractions();
+      this.setBoundaries();
+    }
+    this.updateValves();
+  }
+
+  private setBoundaries() {
+    const a = this.op.ambient;
+    this.net.fill(this.ambIn, this.yAir, a.T, a.p);
+    this.net.fill(this.ambOut, this.yAir, a.T, a.p);
+  }
+
+  private freshMixture(): Composition {
+    const y = newComposition();
+    y.set(this.yAir);
+    y[FUEL] = this.dryAirFracAmb / (this.op.lambda * this.fuel.afrStoich);
+    const s = totalMass(y);
+    for (let i = 0; i < NSPEC; i++) y[i] /= s;
+    return y;
+  }
+
+  private initState() {
+    this.setBoundaries();
+    const a = this.op.ambient;
+    const net = this.net;
+    const fresh = this.freshMixture();
+    const prod = reactProducts(this.ctx, fresh, 1, newComposition());
+    const pIntake = a.p * (0.3 + 0.7 * this.op.throttle);
+    const exhaustSide = new Set<GasNode>();
+    // classify nodes: everything reachable downstream of the exhaust valves is exhaust
+    const stack: GasNode[] = this.ports.map((p) => p.exhPort);
+    const adj = new Map<GasNode, GasNode[]>();
+    for (const l of net.links) {
+      if (l.a.kind === 'cylinder' || l.b.kind === 'cylinder') continue;
+      if (!adj.has(l.a)) adj.set(l.a, []);
+      if (!adj.has(l.b)) adj.set(l.b, []);
+      adj.get(l.a)!.push(l.b);
+      adj.get(l.b)!.push(l.a);
+    }
+    while (stack.length) {
+      const n = stack.pop()!;
+      if (exhaustSide.has(n) || n.kind === 'boundary') continue;
+      exhaustSide.add(n);
+      for (const m of adj.get(n) ?? []) stack.push(m);
+    }
+    for (const n of net.nodes) {
+      if (n.kind === 'boundary' || n.kind === 'cylinder') continue;
+      if (exhaustSide.has(n)) {
+        net.fill(n, prod, 800, a.p * 1.05);
+        n.mb = n.mass;
+      } else {
+        // intake: fuel only in the ports / plenum (PFI), air elsewhere
+        const beforeThrottle = this.isUpstreamOfThrottle(n);
+        const tbi = this.cfg.intake.runner.length <= 0;
+        net.fill(n, beforeThrottle || !tbi ? this.yAir : fresh, a.T, beforeThrottle ? a.p : pIntake);
+      }
+    }
+    this.pManLast = pIntake;
+    const Vd = this.geo.Vd;
+    const rho = (pIntake * this.dryAirFracAmb) / (287 * a.T);
+    for (let i = 0; i < this.nCyl; i++) {
+      const c = this.cyls[i];
+      c.rpm = this.op.rpm;
+      c.sparkAdvance = this.op.sparkAdvance;
+      const theta = c.local(-360);
+      if (this.test.init) c.initFromBDC(fresh, this.test.init.p, this.test.init.T, theta);
+      else c.init(fresh, 900, a.p, theta);
+      this.airLast[i] = 0.9 * rho * Vd;
+      this.lambdaCorr[i] = 1;
+      this.fuelPlan[i] = 0;
+      this.film[i] = 0;
+      this.prevLocal[i] = theta;
+      this.lastAcc[i] = null;
+      this.lastBurn[i] = null;
+      c.beginCycle(theta);
+    }
+  }
+
+  private upstreamCache: Set<GasNode> | null = null;
+  private isUpstreamOfThrottle(n: GasNode): boolean {
+    if (!this.upstreamCache) {
+      const s = new Set<GasNode>();
+      const stack = [this.throttle.a];
+      while (stack.length) {
+        const x = stack.pop()!;
+        if (s.has(x) || x.kind === 'boundary') continue;
+        s.add(x);
+        for (const l of this.net.links) {
+          if (l === this.throttle) continue;
+          if (l.a === x) stack.push(l.b);
+          if (l.b === x) stack.push(l.a);
+        }
+      }
+      this.upstreamCache = s;
+    }
+    return this.upstreamCache.has(n);
+  }
+
+  /* ---------------- accounting ---------------- */
+
+  private observe(l: Link, from: GasNode, to: GasNode, dm: number, dU: number, dmb: number, y: Composition) {
+    const a = this.acc;
+    if (l === this.throttle && this.tbi && to === this.plenum && !this.test.closedValves && !this.control) {
+      // single-point injection proportional to the fresh air entering the plenum
+      const dF = ((dm * this.dryAirFracAmb) / (this.op.lambda * this.fuel.afrStoich)) * this.lambdaCorr[0];
+      this.injected += dF;
+      this.net.addSpecies(to, FUEL, dF, dF * this.hFuel);
+      a.fuel += dF;
+      a.hFuel += dF * this.hFuel;
+    }
+    if (this.inletLinks.has(l)) {
+      if (from === this.ambIn) {
+        a.hIn += dU;
+        a.air += dm * this.dryAirFracAmb;
+        a.mIn += dm;
+      } else {
+        a.hIn -= dU;
+        const dry = (y[O2] / (this.yAir[O2] || 1)) * this.dryAirFracAmb;
+        a.air -= dm * Math.min(dry, 1);
+        a.mIn -= dm * (1 - y[FUEL]);
+        // fuel blown back out of the intake is not consumed by the engine
+        a.fuel -= dm * y[FUEL];
+      }
+      return;
+    }
+    if (this.outletLinks.has(l)) {
+      if (to === this.ambOut) {
+        a.hOut += dU;
+        a.mOut += dm;
+        a.mOutT += dm * from.T;
+      } else {
+        a.hOut -= dU;
+        a.mOut -= dm;
+      }
+    }
+    if (this.egtLinks.has(l) && from === l.a) {
+      a.egtM += dm;
+      a.egtMT += dm * from.T;
+    }
+    const v = this.valveLinkMap.get(l);
+    if (!v) return;
+    const c = this.cyls[v.cyl].acc;
+    const cylNode = this.cyls[v.cyl].node;
+    if (v.intake) {
+      const fresh = Math.max(dm - dmb - dm * y[FUEL], 0) * this.dryFracHumid;
+      if (to === cylNode) {
+        c.mIv += dm;
+        c.airIv += fresh;
+      } else {
+        c.mIv -= dm;
+        c.airIv -= fresh;
+        c.backflow += dm;
+      }
+    } else if (from === cylNode) {
+      c.mEv += dm;
+      c.mEvOut += dm;
+      c.mEvOutT += dm * from.T;
+    } else {
+      c.mEv -= dm;
+    }
+  }
+
+  private totalEnergy(): number {
+    let U = this.net.energyInternal();
+    for (const c of this.cyls) U += c.energy();
+    return U;
+  }
+
+  /* ---------------- cycle ---------------- */
+
+  runCycle(record: boolean): EngineResult {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const s = this.settings;
+    const op = this.op;
+    const cfg = this.cfg;
+    const net = this.net;
+    const dTheta = s.dTheta;
+    const nSteps = Math.round(720 / dTheta);
+    const dt = dTheta / (6 * op.rpm);
+    const omega = (op.rpm * 2 * Math.PI) / 60;
+    this.updateValves();
+    const V = this.valves;
+    const ctl = this.control;
+    this.cyls.forEach((c, i) => {
+      c.rpm = op.rpm;
+      c.sparkAdvance = ctl ? ctl.spark[i] : op.sparkAdvance;
+      c.sparkEnabled = ctl ? ctl.ignite[i] : true;
+    });
+    const misf0 = this.cyls.reduce((a, c) => a + c.misfires, 0);
+    this.injected = 0;
+    this.lost = 0;
+    const fp = (this.filmP = filmParameters(this.pManLast, this.portWallT, op.rpm));
+    const lambdaSum = this.collectors.map(() => new Float64Array(NSPEC));
+    this.acc = { hIn: 0, hOut: 0, air: 0, fuel: 0, hFuel: 0, mIn: 0, mOut: 0, mOutT: 0, egtM: 0, egtMT: 0 };
+    net.qWall = 0;
+    net.wShaft = 0;
+    net.resyncAll();
+    const boost = this.boost;
+    boost?.beginCycle(op.rpm, op.ambient.p, op.ambient.T, op.throttle);
+    const g = this.geo;
+    const mOsc = cfg.masses.piston + (1 - cfg.masses.conRodRotFraction) * cfg.masses.conRod;
+    const aThr = cfg.intake.throttleCd * throttleArea(cfg.intake.throttleDiameter, cfg.intake.throttleShaft, op.throttle);
+    this.throttle.cdaFwd = aThr;
+    this.throttle.cdaRev = aThr;
+
+    const trace: Trace | null = record
+      ? (Object.fromEntries(TRACE_CHANNELS.map((c) => [c, new Float64Array(nSteps + 1)])) as Trace)
+      : null;
+    const cylP = record ? this.cyls.map(() => new Float64Array(nSteps + 1)) : null;
+    const torque = new Float64Array(nSteps);
+
+    let TcollSum = 0;
+    let pPlSum = 0;
+    let pExSum = 0;
+    const U0 = this.totalEnergy();
+    const inj = cfg.injection;
+    const eoi = Math.min(Math.max(ctl ? ctl.eoi : inj.endOfInjection, 0), 360);
+    const injEnd = 360 - eoi;
+    // per-cylinder injection window [°KW]: ideal fuelling uses the configured spread,
+    // the ECU the commanded pulse width (at least one step, at most one cycle)
+    const winOf = (i: number) => Math.min(Math.max(ctl ? ctl.injAngle[i] : inj.injectionWindow, dTheta), 720 - dTheta);
+    const lossFrac = Math.min(fp.liquidLoss, 1 - fp.X);
+    const hFuel = liquidFuelEnthalpy(this.fuel, inj.fuelTemp) + (1 - inj.evapFromCharge) * this.fuel.hVap;
+    this.hFuel = hFuel;
+    this.tbi = cfg.intake.runner.length <= 0;
+    const thetaLocal = new Float64Array(this.nCyl);
+    const isOpen = new Uint8Array(this.nCyl);
+    const recordAt = (i: number) => {
+      if (!trace) return;
+      const c1 = this.cyls[0];
+      const C = c1.node;
+      const th = thetaLocal[0];
+      const z = c1.zones;
+      trace.theta[i] = i === 0 ? -360 : -360 + i * dTheta;
+      trace.p[i] = C.p;
+      trace.V[i] = C.V;
+      trace.T[i] = C.T;
+      trace.Tu[i] = z ? z.Tu : NaN;
+      trace.Tb[i] = z ? z.Tb : NaN;
+      trace.xb[i] = c1.burnFraction(th);
+      trace.liftI[i] = this.test.closedValves ? 0 : V.liftI(th);
+      trace.liftE[i] = this.test.closedValves ? 0 : V.liftE(th);
+      trace.camLiftI[i] = V.camI(th);
+      trace.camLiftE[i] = V.camE(th);
+      trace.mdotI[i] = this.ports[0].intake.mdot;
+      trace.mdotE[i] = this.ports[0].exhaust.mdot;
+      trace.pPlenum[i] = this.plenum.p;
+      trace.pPort[i] = this.ports[0].port.p;
+      trace.pExh[i] = this.ports[0].exhPort.p;
+      trace.pCollector[i] = this.collectors[0].p;
+      trace.pCharge[i] = this.boost ? this.boost.throttlePipe.p : NaN;
+      trace.turboRpm[i] = this.boost && this.boost.turbos.length ? (this.boost.turbos[0].omega * 60) / (2 * Math.PI) : NaN;
+      if (cylP) for (let k = 0; k < this.nCyl; k++) cylP[k][i] = this.cyls[k].node.p;
+    };
+
+    for (let k = 0; k < nSteps; k++) {
+      const theta = -360 + k * dTheta;
+      const thMidG = theta + dTheta / 2;
+      // per-cylinder events and valve areas
+      for (let i = 0; i < this.nCyl; i++) {
+        const c = this.cyls[i];
+        const tl = c.local(theta);
+        thetaLocal[i] = tl;
+        if (tl < this.prevLocal[i] - 1) {
+          // local cycle complete
+          this.lastAcc[i] = c.acc;
+          this.lastBurn[i] = c.burnInfo;
+          c.beginCycle(tl);
+        }
+        this.prevLocal[i] = tl;
+        const tm = c.local(thMidG);
+        const lI = this.test.closedValves ? 0 : V.liftI(tm);
+        const lE = this.test.closedValves ? 0 : V.liftE(tm);
+        const open = lI > 0 || lE > 0;
+        isOpen[i] = open ? 1 : 0;
+        c.events(tl, lI > 0, open);
+        const p = this.ports[i];
+        p.intake.cdaFwd = this.valveCdA(cfg.intakeValve, lI, false);
+        p.intake.cdaRev = this.valveCdA(cfg.intakeValve, lI, true);
+        p.exhaust.cdaFwd = this.valveCdA(cfg.exhaustValve, lE, false);
+        p.exhaust.cdaRev = this.valveCdA(cfg.exhaustValve, lE, true);
+        // two-zone combustion is a closed system (the leak acts in the single-zone parts)
+        const la = this.leakArea[i] ?? 0;
+        this.leaks[i].cdaFwd = this.leaks[i].cdaRev = c.mode === 'twoZone' ? 0 : la;
+        if (c.mode === 'twoZone') {
+          p.intake.cdaFwd = p.intake.cdaRev = p.exhaust.cdaFwd = p.exhaust.cdaRev = 0;
+        }
+        // fuel injection into the port, window [injEnd − win, injEnd) in local angle
+        // (wraps around −360/360 for long pulses)
+        const win = winOf(i);
+        const injStart = injEnd - win;
+        const rel = (((tl - injStart) % 720) + 720) % 720;
+        if (!this.test.closedValves && rel < dTheta - 1e-9) {
+          this.fuelPlan[i] = ctl ? ctl.fuel[i] : (this.airLast[i] / (op.lambda * this.fuel.afrStoich)) * this.lambdaCorr[i];
+        }
+        if (!this.tbi && !this.test.closedValves && rel < win - 1e-9) {
+          const dF = (this.fuelPlan[i] * dTheta) / win;
+          if (dF > 0) {
+            this.injected += dF;
+            let gas = dF;
+            if (ctl) {
+              // wall film and cold-wall liquid loss (fuelFilm.ts)
+              const lost = lossFrac * dF;
+              const toFilm = fp.X * dF;
+              this.lost += lost;
+              this.film[i] += toFilm;
+              gas = dF - lost - toFilm;
+            }
+            if (gas > 0) {
+              this.net.addSpecies(this.ports[i].port, FUEL, gas, gas * hFuel);
+              this.acc.fuel += gas;
+              this.acc.hFuel += gas * hFuel;
+            }
+          }
+        }
+        if (ctl && !this.tbi && this.film[i] > 0) {
+          const ev = filmEvaporation(this.film[i], fp.tau, dt);
+          this.film[i] -= ev;
+          this.net.addSpecies(this.ports[i].port, FUEL, ev, ev * hFuel);
+          this.acc.fuel += ev;
+          this.acc.hFuel += ev * hFuel;
+        }
+      }
+      if (ctl && this.tbi && !this.test.closedValves) {
+        // single-point (throttle-body) injection: commanded mass spread evenly over the cycle
+        let tot = 0;
+        for (let i = 0; i < this.nCyl; i++) tot += ctl.fuel[i];
+        const dF = tot / nSteps;
+        if (dF > 0) {
+          this.injected += dF;
+          this.net.addSpecies(this.plenum, FUEL, dF, dF * hFuel);
+          this.acc.fuel += dF;
+          this.acc.hFuel += dF * hFuel;
+        }
+      }
+      if (k === 0) recordAt(0);
+      const hrr0 = this.cyls[0].acc.hrr;
+      const qw0 = this.cyls[0].acc.qWall;
+
+      // sub-stepping: CFL of the pipes and ≤ 5 % mass per valve flow and sub-step
+      net.prepare();
+      let frac = 0;
+      for (let i = 0; i < this.nCyl; i++) {
+        if (!isOpen[i]) continue;
+        for (const l of [this.ports[i].intake, this.ports[i].exhaust, this.leaks[i]]) {
+          const cda = Math.max(l.cdaFwd, l.cdaRev);
+          if (cda <= 0) continue;
+          const sa = { p: l.a.p, T: l.a.T, R: l.a.th.R, gamma: l.a.gam };
+          const sb = { p: l.b.p, T: l.b.T, R: l.b.th.R, gamma: l.b.gam };
+          const m = Math.abs(orificeMassFlow(cda, sa, sb)) * dt;
+          frac = Math.max(frac, m / Math.min(l.a.mass, l.b.mass));
+        }
+      }
+      frac = Math.max(frac, net.maxMassFraction(dt));
+      const nCfl = Math.ceil(dt / (0.9 * net.stableDt()));
+      const nsub = Math.min(Math.max(nCfl, Math.ceil(frac / FRAC_LIMIT), 1), 2000);
+      const h = dTheta / nsub;
+      const dts = dt / nsub;
+      for (let j = 0; j < nsub; j++) {
+        net.step(dts);
+        if (boost) boost.afterStep(dts);
+        for (let i = 0; i < this.nCyl; i++) {
+          const c = this.cyls[i];
+          if (c.mode === 'single') c.singleZoneUpdate(thetaLocal[i] + j * h, h, dts);
+        }
+      }
+      let Tq = 0;
+      for (let i = 0; i < this.nCyl; i++) {
+        const c = this.cyls[i];
+        if (c.mode === 'twoZone') c.twoZoneAdvance(thetaLocal[i], dTheta, dt);
+        const thEnd = thetaLocal[i] + dTheta;
+        c.track(thEnd);
+        // instantaneous crank torque of this cylinder
+        const xp = pistonDxDphi(g, thEnd);
+        const xpp = pistonD2xDphi2(g, thEnd);
+        Tq += (-(c.node.p - op.ambient.p) * g.Ap - mOsc * omega * omega * xpp) * xp;
+      }
+      torque[k] = Tq;
+      this.collectors.forEach((cn, b) => {
+        const ls = lambdaSum[b];
+        for (let q = 0; q < NSPEC; q++) ls[q] += cn.m[q] / cn.mass;
+      });
+      TcollSum += this.collectors[0].T;
+      pPlSum += this.plenum.p;
+      pExSum += this.collectors[0].p;
+      if (trace) {
+        for (let i = 0; i < this.nCyl; i++) thetaLocal[i] = this.cyls[i].local(theta + dTheta);
+        recordAt(k + 1);
+        trace.hrr[k + 1] = (this.cyls[0].acc.hrr - hrr0) / dTheta;
+        trace.qWall[k + 1] = (this.cyls[0].acc.qWall - qw0) / dTheta;
+      }
+    }
+    this.cycles++;
+    this.pManLast = pPlSum / nSteps;
+    const boostRes = boost ? boost.endCycle(pPlSum / nSteps) : null;
+    const yA = this.yAir;
+    const airH2O = yA[H2O] / MOLAR_MASS_FIXED[H2O] / (yA[N2] / MOLAR_MASS_FIXED[N2]);
+    const airCO2 = yA[CO2] / MOLAR_MASS_FIXED[CO2] / (yA[N2] / MOLAR_MASS_FIXED[N2]);
+    const lambdaExhaust = lambdaSum.map((ls) => sampleLambda(this.ctx, ls, airH2O, airCO2));
+    const misfires = this.cyls.reduce((a, c) => a + c.misfires, 0) - misf0;
+
+    // close the local cycle of cylinder 1 (aligned with the global cycle)
+    for (let i = 0; i < this.nCyl; i++) {
+      const c = this.cyls[i];
+      if (c.fireAngle === 0) {
+        this.lastAcc[i] = c.acc;
+        this.lastBurn[i] = c.burnInfo;
+        c.beginCycle(-360);
+        this.prevLocal[i] = -Infinity;
+      }
+    }
+    // cylinders whose local cycle is not yet complete in the very first cycle: use running acc
+    const accs = this.cyls.map((c, i) => this.lastAcc[i] ?? c.acc);
+    // fuel plan for next cycle from the measured (net) intake air
+    // Port injection: feed-forward from the measured air (all injected fuel reaches the
+    // cylinder in the periodic steady state). Single-point injection into a plenum
+    // that is open to ambient: closed-loop λ control on the trapped mixture (ideal λ
+    // controller of the test bench) compensates fuel blown back out of the intake.
+    accs.forEach((a, i) => {
+      if (a.airIv > 0) this.airLast[i] = a.airIv;
+      if (this.tbi && a.ivc && Number.isFinite(a.ivc.lambda) && a.ivc.lambda > 0) {
+        // integral controller, gain 0.5 (the port/plenum fuel inventory delays the response)
+        const r = Math.min(Math.max(a.ivc.lambda / op.lambda, 0.8), 1.25);
+        this.lambdaCorr[i] = Math.min(Math.max(this.lambdaCorr[i] * Math.pow(r, 0.5), 0.5), 2);
+      }
+    });
+
+    const U1 = this.totalEnergy();
+    const n = this.nCyl;
+    const Vd1 = g.Vd;
+    const VdT = Vd1 * n;
+    let Wnet = 0;
+    let Wgross = 0;
+    let qWall = 0;
+    let pMax = 0;
+    let thetaPMax = 0;
+    let TMax = 0;
+    let TbMax = 0;
+    let TuMax = 0;
+    let mTr = 0;
+    let res = 0;
+    let Tivc = 0;
+    let pivc = 0;
+    let lam = 0;
+    let nIvc = 0;
+    let evM = 0;
+    let evMT = 0;
+    let pMaxMean = 0;
+    const a0 = this.op.ambient;
+    const pv = this.yAir[H2O] / MOLAR_MASS_FIXED[H2O] / this.molesPerKgAir();
+    const rhoDry = (a0.p * (1 - pv)) / (287.05 * a0.T);
+    const cylinders: CylinderResult[] = accs.map((a, i) => {
+      Wnet += a.work;
+      Wgross += a.Wgross;
+      qWall += a.qWall;
+      pMaxMean += a.pMax / n;
+      if (a.pMax > pMax) {
+        pMax = a.pMax;
+        thetaPMax = a.thetaPMax;
+      }
+      TMax = Math.max(TMax, a.TMax);
+      TbMax = Math.max(TbMax, a.TbMax);
+      TuMax = Math.max(TuMax, a.TuMax);
+      if (a.ivc) {
+        mTr += a.ivc.m;
+        res += a.ivc.res;
+        Tivc += a.ivc.T;
+        pivc += a.ivc.p;
+        lam += a.ivc.lambda;
+        nIvc++;
+      }
+      evM += a.mEvOut;
+      evMT += a.mEvOutT;
+      const b = this.lastBurn[i] ?? this.cyls[i].burnInfo;
+      return {
+        index: i + 1,
+        fireAngle: this.cyls[i].fireAngle,
+        imepNet: a.work / Vd1,
+        imepGross: a.Wgross / Vd1,
+        pMax: a.pMax,
+        thetaPMax: a.thetaPMax,
+        ca50: b ? b.ca50 : NaN,
+        mTrapped: a.ivc ? a.ivc.m : NaN,
+        residual: a.ivc ? a.ivc.res : NaN,
+        lambdaTrapped: a.ivc ? a.ivc.lambda : NaN,
+        air: a.airIv,
+        volEff: a.airIv / (rhoDry * Vd1),
+        TexhValve: a.mEvOut > 0 ? a.mEvOutT / a.mEvOut : NaN,
+        Qwall: a.qWall,
+        knockOnset: a.knock ? a.knock.theta : NaN,
+        mapo: a.knock ? a.knock.mapo : 0,
+        knockIntegral: a.knockIntegral,
+        octaneIndex: a.octaneIndex,
+      };
+    });
+    const nI = Math.max(nIvc, 1);
+    const imepNet = Wnet / VdT;
+    const imepGross = Wgross / VdT;
+    const Sp = meanPistonSpeed(g, op.rpm);
+    const fmep = chenFlynnFmep(cfg.friction, pMaxMean, Sp);
+    // supercharger drive work taken from the crankshaft (like friction)
+    const Tsc = boostRes ? boostRes.scPower / omega : 0;
+    const bmep = imepNet - fmep - (Tsc * 4 * Math.PI) / VdT;
+    const Tb = (bmep * VdT) / (4 * Math.PI);
+    const power = Tb * omega;
+    const A = this.acc;
+    const Qfuel = A.fuel * this.fuel.LHV;
+    const Wb = bmep * VdT;
+    const qNet = net.qWall;
+    // net.wShaft: work of compressors (+) and turbines (−) on the gas
+    const energyRes = A.hIn + A.hFuel + net.wShaft - A.hOut - Wnet - qWall - qNet - (U1 - U0);
+    const rhoPl = (this.plenum.p * this.dryAirFracAmb) / (this.plenum.th.R * this.plenum.T);
+    // crank torque: subtract the friction torque (constant) → brake torque trace
+    const Tfric = (fmep * VdT) / (4 * Math.PI) + Tsc;
+    for (let k = 0; k < nSteps; k++) torque[k] -= Tfric;
+    if (trace) {
+      trace.torque[0] = torque[nSteps - 1];
+      for (let k = 1; k <= nSteps; k++) trace.torque[k] = torque[k - 1];
+    }
+    const J = cfg.masses.crankJ + cfg.masses.flywheelJ;
+    const irr = cyclicIrregularity(torque, dTheta, J, op.rpm);
+    let tMin = Infinity;
+    let tMax = -Infinity;
+    for (let k = 0; k < nSteps; k++) {
+      tMin = Math.min(tMin, torque[k]);
+      tMax = Math.max(tMax, torque[k]);
+    }
+    const balance = freeMassForces(
+      cfg.layout,
+      { r: g.stroke / 2, l: g.conRod, mOsc, mRot: cfg.masses.conRodRotFraction * cfg.masses.conRod, rotBalance: cfg.masses.rotBalance },
+      op.rpm,
+    );
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const cycleMs = t1 - t0;
+    const realMs = 120000 / op.rpm;
+    const burn0 = this.lastBurn[0] ?? this.cyls[0].burnInfo;
+    // Fuel consumption basis (what a fuel-flow meter on the test bed would read):
+    //  - ECU control: everything the injectors delivered (incl. wall film, misfires);
+    //  - ideal mixture: the net fuel mass that entered the cylinders (gas-phase fuel pushed
+    //    back into the intake during valve overlap is re-inducted next cycle and must not be
+    //    counted twice).  Heywood (1988) §2.10: sfc = m_f_dot / P.
+    const consumed = this.control ? this.injected : A.fuel;
+
+    return {
+      nCyl: n,
+      displacement: VdT,
+      Wnet,
+      Wgross,
+      imepNet,
+      imepGross,
+      pmep: imepGross - imepNet,
+      fmep,
+      bmep,
+      torque: Tb,
+      power,
+      mAir: A.air,
+      mFuel: A.fuel,
+      mFuelInjected: this.injected,
+      mFuelLost: this.lost,
+      filmMass: this.film.reduce((a, b) => a + b, 0),
+      lambdaExhaust,
+      misfires,
+      volEff: A.air / (rhoDry * VdT),
+      volEffPlenum: A.air / (rhoPl * VdT),
+      mTrapped: mTr / nI,
+      residual: res / nI,
+      T_IVC: Tivc / nI,
+      p_IVC: pivc / nI,
+      pMax,
+      thetaPMax,
+      TMax,
+      TbMax,
+      TuMax,
+      TexhValve: evM > 0 ? evMT / evM : NaN,
+      Texh: A.egtM > 0 ? A.egtMT / A.egtM : A.mOut > 0 ? A.mOutT / A.mOut : TcollSum / nSteps,
+      TexhManifoldMean: TcollSum / nSteps,
+      pPlenumMean: pPlSum / nSteps,
+      pExhMean: pExSum / nSteps,
+      Qwall: qWall,
+      Qfuel,
+      etaIndicatedGross: Qfuel > 0 ? Wgross / Qfuel : 0,
+      etaIndicatedNet: Qfuel > 0 ? Wnet / Qfuel : 0,
+      etaBrake: consumed > 0 ? Wb / (consumed * this.fuel.LHV) : 0,
+      bsfc: Wb > 0 ? (consumed / Wb) * 3.6e9 : Infinity,
+      isfc: Wnet > 0 ? (consumed / Wnet) * 3.6e9 : Infinity,
+      lambdaTrapped: lam / nI,
+      burn: burn0,
+      energyClosure: Qfuel > 0 ? energyRes / Qfuel : energyRes,
+      massClosure: A.mIn !== 0 ? (A.mIn + A.fuel - A.mOut) / A.mIn : 0,
+      cylinders,
+      firing: this.firing,
+      balance,
+      irregularity: irr.delta,
+      deltaE: irr.deltaE,
+      torquePeakToPeak: tMax - tMin,
+      valvetrain: V.info,
+      simFactor: cycleMs / realMs,
+      cycleMs,
+      nodes: net.nodes.length,
+      trace,
+      cylP,
+      boost: boostRes,
+      superchargerTorque: Tsc,
+      mapoMax: cylinders.reduce((m, c) => Math.max(m, c.mapo), 0),
+      knockCount: cylinders.filter((c) => c.mapo > 0).length,
+    };
+  }
+
+  private molesPerKgAir(): number {
+    let s = 0;
+    for (let i = 0; i < NSPEC; i++) s += this.yAir[i] / this.ctx.M[i];
+    return s;
+  }
+
+  /**
+   * Runs cycles until the periodic steady state is reached (dyno holds speed).
+   * The last cycle is recorded.
+   */
+  runToSteadyState(record = true): EngineResult {
+    const s = this.settings;
+    let prev: EngineResult | null = null;
+    const turbo = !!this.boost?.hasTurbo;
+    // turbochargers: cycle-wise acceleration of the rotor (boost/system.ts)
+    if (turbo) this.boost!.accel = s.turboAccel;
+    let rotor = this.boost ? this.boost.rotorRpm() : [];
+    const maxCycles = turbo ? 3 * s.maxCycles : s.maxCycles;
+    for (let c = 0; c < maxCycles; c++) {
+      const r = this.runCycle(false);
+      const rot = this.boost ? this.boost.rotorRpm() : [];
+      const dR = rot.reduce((m, v, k) => Math.max(m, Math.abs(v - rotor[k]) / Math.max(v, 2e4)), 0);
+      rotor = rot;
+      if (prev && c + 1 >= s.minCycles && dR < 5 * s.tolerance) {
+        const dI = Math.abs(r.imepNet - prev.imepNet) / Math.max(Math.abs(r.imepNet), 1e4);
+        const dM = Math.abs(r.mTrapped - prev.mTrapped) / r.mTrapped;
+        const dA = Math.abs(r.mAir - prev.mAir) / Math.max(r.mAir, 1e-9);
+        const dL = Number.isFinite(r.lambdaTrapped) ? Math.abs(r.lambdaTrapped - prev.lambdaTrapped) : 0;
+        if (dI < s.tolerance && dM < s.tolerance && dA < 5 * s.tolerance && dL < 10 * s.tolerance) break;
+      }
+      prev = r;
+    }
+    if (this.boost) this.boost.accel = 1;
+    return this.runCycle(record);
+  }
+}
+
+/** Convenience: simulate one operating point to steady state. */
+export function simulatePoint(cfg: EngineConfig, op: OperatingPoint, settings?: SimSettings): EngineResult {
+  return new EngineSim(cfg, op, settings).runToSteadyState(true);
+}
