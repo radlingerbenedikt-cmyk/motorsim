@@ -54,7 +54,9 @@ export type TableId =
   | 'ltft'
   | 'boostTarget'
   | 'wgDuty'
-  | 'vtgBase';
+  | 'vtgBase'
+  | 'torqueDemand'
+  | 'torqueLoss';
 
 export interface EcuConfig {
   name: string;
@@ -177,6 +179,27 @@ export interface EcuConfig {
    * combustion continues into the exhaust and keeps the turbine spinning
    */
   antiLag: { enabled: boolean; rpmMin: number; pedalMax: number; spark: number; throttle: number; lambda: number };
+  /**
+   * torque-based engine management (OEM Momentenstruktur, Bosch ME7): the pedal becomes a
+   * driver torque demand (relative to the full-load torque at the speed), coordinated with
+   * the torque limit; the slow air path sets the relative charge (throttle with feed-forward
+   * and PI on the load), the fast ignition path retards the spark (ignition efficiency) to
+   * hold a torque reserve and to cut torque faster than the manifold can empty.
+   */
+  torque: {
+    enabled: boolean;
+    /** torque reserve under load [% of the demand]: more air, spark retarded by the same amount */
+    reserve: number;
+    /** torque reserve at idle [%]: the spark-based idle control gets room upwards */
+    reserveIdle: number;
+    /** torque limit (gearbox / component protection) [% of the full-load torque] */
+    limit: number;
+    /** lowest ignition efficiency the fast path may use [0…1] */
+    effMin: number;
+    /** air path PI on the relative load [% throttle per % load], [% per % load and s] */
+    kp: number;
+    ki: number;
+  };
   tables: Record<TableId, EcuTable>;
 }
 
@@ -477,6 +500,26 @@ export function defaultEcuConfig(engine?: EcuEngineData): EcuConfig {
       (r, m) => Math.round(Math.min(Math.max(20 + (r - 1000) / 80 - (m - 100) / 6, 5), 100)),
       { min: 0, max: 100, decimals: 0, help: 'Vorsteuerung der Leitschaufelstellung über Drehzahl und Ladedruck-Soll. Kleine Werte = Schaufeln zu (kleiner Querschnitt, mehr Ladedruck).' },
     ),
+    torqueDemand: makeTable2D(
+      'torqueDemand',
+      'Fahrerwunsch-Moment',
+      '% Volllast',
+      { source: 'rpm', values: [800, 2000, 4000, 6000, 8000] },
+      { source: 'pedal', values: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100] },
+      (_r, p) => rnd(100 * Math.pow(p / 100, 1.3), 1),
+      {
+        min: 0,
+        max: 100,
+        decimals: 1,
+        help: 'Momentenstruktur: Fahrpedal → Wunschmoment (an der Kupplung) in % des Volllastmoments bei dieser Drehzahl. Nur wirksam, wenn die Momentenstruktur eingeschaltet ist.',
+      },
+    ),
+    torqueLoss: makeTable1D('torqueLoss', 'Verlustmoment (Reibung + Ladungswechsel)', '% Volllast', 'rpm', [800, 2000, 3000, 4000, 6000, 8000], [16, 17, 18, 19, 22, 26], {
+      min: 0,
+      max: 60,
+      decimals: 1,
+      help: 'Momentenstruktur: Reibung, Ladungswechsel und Nebenaggregate in % des inneren Volllastmoments. Die Füllung für das Wunschmoment ist Verlust + Wunsch · (1 − Verlust); bei 0 % Pedal deckt sie gerade die Verluste (Moment an der Kupplung ≈ 0).',
+    }),
   };
   return {
     name: 'Basis-Kalibrierung',
@@ -498,6 +541,7 @@ export function defaultEcuConfig(engine?: EcuEngineData): EcuConfig {
     boost: { enabled: turbo, actuator: e.boostActuator ?? 'wastegate', kp: 0.6, ki: 2.0, kd: 0.02, iLimit: 40, overboost: 40, sequentialRpm: 3200, clutchOffRpm: 3500, bypassTps: 60 },
     knock: { enabled: true, threshold: 0.6, retardStep: 1.5, maxRetard: 12, recoveryRate: 1 },
     antiLag: { enabled: false, rpmMin: 3000, pedalMax: 5, spark: -25, throttle: 20, lambda: 0.85 },
+    torque: { enabled: false, reserve: 0, reserveIdle: 0, limit: 100, effMin: 0.6, kp: 0.05, ki: 10 },
     tables,
   };
 }
@@ -528,7 +572,7 @@ export const TABLE_GROUPS: { title: string; ids: TableId[] }[] = [
   { title: 'Zündung', ids: ['ign', 'ignIat', 'ignClt'] },
   { title: 'Start & Warmlauf', ids: ['crankFuel', 'afterStart', 'warmup'] },
   { title: 'Übergang', ids: ['accelTps', 'accelClt', 'filmX', 'filmTau'] },
-  { title: 'Leerlauf & E-Gas', ids: ['idleTarget', 'idleBase', 'pedalMap'] },
+  { title: 'Leerlauf & E-Gas', ids: ['idleTarget', 'idleBase', 'pedalMap', 'torqueDemand', 'torqueLoss'] },
   { title: 'Nockenwellen', ids: ['vvtIntake', 'vvtExhaust'] },
   { title: 'Aufladung', ids: ['boostTarget', 'wgDuty', 'vtgBase'] },
 ];

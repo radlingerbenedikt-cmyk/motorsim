@@ -146,6 +146,19 @@ export interface EcuInfo {
   /** knock retard per cylinder [°KW] (≤ 0) and the sensor signal [bar] */
   knockRetard: number[];
   knockSignal: number[];
+  /** torque structure (NaN / 0 with the structure off) */
+  torqueMode: boolean;
+  /** driver demand after the limit [% full-load torque] */
+  torqueDemand: number;
+  /** estimated clutch torque: relative charge × ignition efficiency − losses [% full load] */
+  torqueActual: number;
+  torqueReserve: number;
+  /** relative charge set point of the air path and the actual [% of full load] */
+  loadTarget: number;
+  loadRel: number;
+  /** ignition efficiency demanded by the fast path [0…1] and its spark retard [°] */
+  sparkEff: number;
+  sparkTorque: number;
 }
 
 export interface EcuOutput {
@@ -189,6 +202,26 @@ export interface EcuState {
   overboost: boolean;
   seqOpen: boolean;
   knockRetard: number[];
+  /** adapted gain of the torque air path [% throttle per (% charge · 1000 1/min)] */
+  torqueI: number;
+}
+
+/**
+ * Ignition efficiency over the retard from the optimum spark: η = 1 − C·Δ². With
+ * C = 4.5·10⁻⁴ 1/°² a 10° retard costs ≈ 4.5 %, 20° ≈ 18 %, 30° ≈ 40 % of the indicated
+ * torque (Heywood, "Internal Combustion Engine Fundamentals", Fig. 15-14; Bosch ME7
+ * Zündwirkungsgrad-Kennlinie).
+ */
+/** start value of the air-path gain (default engine at 3000 1/min: 15.5 % throttle for 60 % charge) */
+export const TORQUE_G0 = 0.09;
+
+export const SPARK_EFF_C = 4.5e-4;
+export function sparkEfficiency(retard: number): number {
+  return Math.max(1 - SPARK_EFF_C * retard * retard, 0);
+}
+/** retard [° ≥ 0] for an ignition efficiency η */
+export function sparkRetardFor(eff: number): number {
+  return Math.sqrt(Math.max(1 - Math.min(eff, 1), 0) / SPARK_EFF_C);
 }
 
 export class StandaloneEcu {
@@ -221,6 +254,7 @@ export class StandaloneEcu {
       overboost: false,
       seqOpen: false,
       knockRetard: new Array(Math.max(cfg.engine.nCyl, 1)).fill(0),
+      torqueI: TORQUE_G0,
     };
   }
 
@@ -282,6 +316,25 @@ export class StandaloneEcu {
     }
     const airflow = blendFlow(air);
     return { air, ve, airflow, chargeTemp: chargeT(airflow), baroCorr };
+  }
+
+  /**
+   * full-load air per cylinder [kg] at the current speed, as the ECU's own air model sees it:
+   * manifold at ambient (naturally aspirated) or at the full-pedal boost target
+   */
+  fullLoadAir(s: EcuSensors, chargeTemp: number): number {
+    const c = this.cfg;
+    const T = c.tables;
+    const Vcyl = c.engine.cylDisplacement * 1e-6;
+    const TK = chargeTemp + 273.15;
+    if (c.fuelMode === 'alphaN') {
+      const ve = lookup(T.veAlphaN, this.axisInputs(s, { tps: 100 }));
+      const bc = lookup(T.baroCorr, { baro: s.baro });
+      return ((((ve / 100) * s.baro * 1000 * Vcyl) / (R_AIR * TK)) * bc) / 100;
+    }
+    const pFull = c.engine.boosted && c.boost.enabled ? Math.max(lookup(T.boostTarget, this.axisInputs(s, { pedal: 100 })), s.baro) : s.baro;
+    const ve = lookup(T.ve, this.axisInputs(s, { map: pFull }));
+    return ((ve / 100) * pFull * 1000 * Vcyl) / (R_AIR * TK);
   }
 
   /** effective injector mass flow as the ECU believes it [kg/s] */
@@ -444,7 +497,61 @@ export class StandaloneEcu {
     // with an empty manifold and a stall (the manifold refills only within seconds at idle flow).
     const idleBase = lookup(T.idleBase, inp);
     const idleThrottle = c.idle.enabled ? Math.max(idleBase + (idleActive ? c.idle.kp * errRpm : 0) + st.idleI + dashpot, (idleBase * c.idle.minOpen) / 100) : 0;
-    const pedalThrottle = lookup(T.pedalMap, inp);
+    // ---- torque structure (Momentenstruktur) ----
+    // Driver demand relative to the full-load torque; the air path sets the relative charge
+    // demand·(1 + reserve), the ignition path takes the surplus back with the spark (fast
+    // torque path: tip-out, torque limit, reserve). Without reserve and in steady state the
+    // spark stays at the optimum; a deadband of 3 % keeps the air path's tracking error from
+    // retarding the spark (the efficiency curve is flat at the optimum, steep in Δ).
+    const tq = c.torque;
+    const torqueMode = !!tq?.enabled && !st.cranking && !antiLag;
+    let torqueDemand = NaN;
+    let torqueActual = NaN;
+    let torqueReserve = 0;
+    let loadTarget = NaN;
+    let loadRel = NaN;
+    let sparkEff = 1;
+    let sparkTorque = 0;
+    let pedalThrottle = lookup(T.pedalMap, inp);
+    if (torqueMode) {
+      const airFull = this.fullLoadAir(s, am.chargeTemp);
+      loadRel = (am.air / Math.max(airFull, 1e-12)) * 100;
+      torqueDemand = pedalOff ? 0 : Math.min(lookup(T.torqueDemand, inp), tq.limit);
+      torqueReserve = pedalOff ? tq.reserveIdle : tq.reserve;
+      const loss = lookup(T.torqueLoss, inp);
+      let loadInd = loss;
+      if (pedalOff) {
+        // idle: the idle controller owns the throttle, the reserve is held with the spark only
+        // (its PI opens the throttle by itself until the speed is back)
+        pedalThrottle = 0;
+        sparkEff = 1 / (1 + torqueReserve / 100);
+      } else {
+        // indicated demand: the losses (friction, pumping, auxiliaries) come on top of the
+        // clutch torque; reserve only below full load: at full demand all air goes to torque
+        loadInd = loss + (torqueDemand * (100 - loss)) / 100;
+        loadTarget = Math.min(loadInd * (1 + torqueReserve / 100), Math.max(loadInd, 100));
+        // Air path: feed-forward throttle = g · charge · n. With the throttle choked (part load)
+        // the air flow ∝ throttle area, so the opening needed is ∝ charge × speed and g is nearly
+        // constant; the controller adapts g (integral action, multiplicative) and adds a P term.
+        // A load step then moves the throttle at once by the right proportion – an additive
+        // integrator would have to wind through the manifold lag and over-/undershoot.
+        const e = loadTarget - loadRel;
+        const ffBase = Math.max(loadTarget, 0.5) * (Math.max(rpm, 300) / 1000);
+        const raw = st.torqueI * ffBase + tq.kp * e;
+        const sat = (raw >= 100 && e > 0) || (raw <= 0 && e < 0);
+        if (!sat && !st.overrunCut) st.torqueI = Math.min(Math.max(st.torqueI * (1 + (tq.ki / 100) * e * dt), 0.005), 10);
+        // full-load detection: near 100 % charge demand the throttle opens fully (the charge
+        // over the throttle angle is flat close to wide-open, the loop would stall short of it)
+        const fullLoad = Math.min(Math.max((loadTarget - 97) / 3, 0), 1);
+        pedalThrottle = Math.min(Math.max(raw, fullLoad * 100, 0), 100);
+        const eff = loadRel > 0 && fullLoad < 1 ? loadInd / loadRel : 1;
+        sparkEff = torqueReserve <= 0 && eff > 0.97 ? 1 : eff;
+      }
+      if (st.overrunCut) sparkEff = 1;
+      sparkEff = Math.min(Math.max(sparkEff, tq.effMin), 1);
+      sparkTorque = -sparkRetardFor(sparkEff);
+      torqueActual = ((loadRel * sparkEfficiency(-sparkTorque) - loss) / Math.max(100 - loss, 1)) * 100;
+    }
     const throttleTarget = Math.min(Math.max(pedalThrottle + idleThrottle, antiLag ? al.throttle : 0), 100);
 
     // ---- boost control ----
@@ -458,6 +565,11 @@ export class StandaloneEcu {
       const b = c.boost;
       const vtg = b.actuator === 'vtg';
       boostTarget = lookup(T.boostTarget, inp);
+      // torque structure: boost target from the charge set point (charge ∝ manifold pressure)
+      if (torqueMode && Number.isFinite(loadTarget)) {
+        const pFull = lookup(T.boostTarget, { ...inp, pedal: 100 });
+        boostTarget = Math.max((loadTarget / 100) * pFull, lookup(T.boostTarget, { ...inp, pedal: 0 }));
+      }
       boostErr = boostTarget - s.map;
       if (b.enabled) {
         // feed-forward over (n, p_soll); the y axis of the table is the target pressure
@@ -532,7 +644,7 @@ export class StandaloneEcu {
         sparkLimiter = Math.min(sparkLimiter, -c.flatShift.retard);
       }
     } else st.flatRpm = 0;
-    const spark = antiLag ? al.spark : Math.min(Math.max(sparkBase + sparkIat + sparkClt + sparkIdle + sparkLimiter, -15), 55);
+    const spark = antiLag ? al.spark : Math.min(Math.max(sparkBase + sparkIat + sparkClt + sparkIdle + sparkLimiter + sparkTorque, -15), 55);
     if (st.overboost && boosted) {
       cut = 1;
       limiter = 'Überladedruck';
@@ -625,6 +737,14 @@ export class StandaloneEcu {
       seqOpen: st.seqOpen,
       knockRetard: st.knockRetard.slice(0, z),
       knockSignal: Array.from({ length: z }, (_, i) => knockSignal[i] ?? 0),
+      torqueMode,
+      torqueDemand,
+      torqueActual,
+      torqueReserve,
+      loadTarget,
+      loadRel,
+      sparkEff,
+      sparkTorque,
     };
     return {
       pw: Array.from({ length: z }, (_, i) => (fuelCut(i) ? 0 : pw)),

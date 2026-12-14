@@ -284,7 +284,7 @@ function LivePanel() {
     );
   const i = l.info;
   const s = l.sensors;
-  const sparkSum = i.sparkIat + i.sparkClt + i.sparkIdle + i.sparkLimiter;
+  const sparkSum = i.sparkIat + i.sparkClt + i.sparkIdle + i.sparkLimiter + (i.sparkTorque ?? 0);
   return (
     <div className="mb-4 rounded border border-emerald-900 bg-emerald-950/20 p-2" data-testid="ecu-live">
       <div className="mb-1 font-semibold text-emerald-300">Live: Was macht die ECU – und warum? {running ? '' : '(letzter Stand)'}</div>
@@ -319,6 +319,7 @@ function LivePanel() {
       <Row k="Kühlmittelkorrektur" v={`${sgn(i.sparkClt)} °`} />
       <Row k="Leerlaufregelung" v={`${sgn(i.sparkIdle)} °`} />
       <Row k="Begrenzer" v={`${sgn(i.sparkLimiter)} °`} />
+      {i.torqueMode && <Row k="Momenteneingriff" v={`${sgn(i.sparkTorque)} °`} why={`Zündwirkungsgrad ${i.sparkEff.toFixed(2)}`} />}
       <Row k="Ergebnis" v={`${i.spark.toFixed(1)} ° v.OT (Σ Korr. ${sgn(sparkSum)} °)`} />
 
       <div className="mb-1 mt-2 text-[11px] uppercase text-slate-500">Funktionen</div>
@@ -327,6 +328,13 @@ function LivePanel() {
       <Row k="DK-Soll / Leerlaufanteil" v={`${i.throttleTarget.toFixed(1)} / ${i.idleThrottle.toFixed(2)} %`} />
       <Row k="Schubabschaltung" v={i.overrunCut ? 'AKTIV' : 'aus'} />
       <Row k="Begrenzer" v={i.limiter === 'aus' ? 'aus' : `${i.limiter} (${(i.cut * 100).toFixed(0)} % abgeschaltet)`} />
+      {i.torqueMode && (
+        <Row
+          k="Momentenstruktur"
+          v={`Wunsch ${i.torqueDemand.toFixed(0)} % / Ist ${i.torqueActual.toFixed(0)} %`}
+          why={`Füllung Soll ${Number.isFinite(i.loadTarget) ? i.loadTarget.toFixed(0) : '–'} / Ist ${i.loadRel.toFixed(0)} %, Reserve ${i.torqueReserve.toFixed(0)} %, Zündwirkungsgrad ${i.sparkEff.toFixed(2)} (${sgn(i.sparkTorque)} °)`}
+        />
+      )}
       <Row k="Nockenwellen Ein/Aus" v={`${i.vvtIntake.toFixed(0)} / ${i.vvtExhaust.toFixed(0)} °KW`} />
       <Row k="Lüfter" v={i.fan ? 'EIN' : 'aus'} />
       {Number.isFinite(i.boostTarget) && (
@@ -530,6 +538,24 @@ const SECTIONS: Section<keyof EcuConfig>[] = [
       { k: 'spark', label: 'Zündwinkel', unit: '° v.OT', tip: 'Negativ = nach OT.' },
       { k: 'throttle', label: 'Drosselklappe', unit: '%' },
       { k: 'lambda', label: 'Lambda', unit: '', step: 0.01 },
+    ] as Field<unknown>[],
+  },
+  {
+    key: 'torque',
+    title: 'Momentenstruktur (OEM)',
+    fields: [
+      {
+        k: 'enabled',
+        label: 'aktiv',
+        kind: 'bool',
+        tip: 'Momentenbasierte Motorsteuerung wie in Serien-Steuergeräten (Bosch ME7): Fahrpedal → Wunschmoment (Kennfeld „Fahrerwunsch-Moment“), Luftpfad stellt die Füllung, Zündpfad nimmt Überschuss sofort weg (Gaswegnehmen, Momentenbegrenzung, Reserve).',
+      },
+      { k: 'reserve', label: 'Momentenreserve unter Last', unit: '%', step: 1, tip: 'Mehr Füllung, Zündung um denselben Anteil zurückgenommen: Das Moment kann ohne Verzögerung des Saugrohrs erhöht werden (z. B. Katheizen, Klimakompressor).' },
+      { k: 'reserveIdle', label: 'Momentenreserve Leerlauf', unit: '%', step: 1, tip: 'Spätzündung im Leerlauf; die Leerlaufregelung öffnet die Drosselklappe dafür von selbst. Gibt der Zünd-Leerlaufregelung Spielraum nach früh.' },
+      { k: 'limit', label: 'Momentenbegrenzung', unit: '% Volllast', step: 1, tip: 'Bauteilschutz (Getriebe, Kupplung): Der Fahrerwunsch wird hierauf begrenzt.' },
+      { k: 'effMin', label: 'min. Zündwirkungsgrad', unit: '', step: 0.05, tip: 'Grenze des schnellen Pfads. η = 1 − 4,5·10⁻⁴·Δ² (Δ = Spätverstellung in °): 0,6 ≙ 30° spät.' },
+      { k: 'kp', label: 'Luftpfad P-Anteil', unit: '% DK/% Füllung', step: 0.01 },
+      { k: 'ki', label: 'Luftpfad Adaption', unit: '%/(%·s)', step: 0.5, tip: 'Die Vorsteuerung DK = g · Füllung · Drehzahl passt g mit dieser Rate an.' },
     ] as Field<unknown>[],
   },
   { key: 'vvt', title: 'Nockenwellenverstellung', fields: [{ k: 'enabled', label: 'aktiv', kind: 'bool' }] as Field<unknown>[] },

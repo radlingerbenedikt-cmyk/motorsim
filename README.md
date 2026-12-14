@@ -25,7 +25,7 @@ npm run build      # Produktions-Build nach dist/
 | 3 | Prüfstand (Wirbelstrombremse, Rolle), DIN/EWG/SAE-Korrektur, Logger, Instrumente | **fertig** |
 | 4 | ECU Standalone (Speed-Density, Alpha-N, MAF), Kennfeld-Editor | **fertig** |
 | 5 | Aufladung, Klopfmodell (Douaud-Eyzat), Schadensmodell | **fertig** |
-| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | **Diesel fertig**, Rest offen |
+| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | **Momentenstruktur und Diesel fertig**, Wankel/2-Takt offen |
 | 7 | Presets mit ±8 %-Validierung, Trainingsmodus | **fertig** |
 
 ### Phase 1 enthält
@@ -177,6 +177,22 @@ npm run build      # Produktions-Build nach dist/
 - **Grenzen**: Einspritzverlauf, Strahlausbreitung und Ruß/NOx werden nicht gerechnet; die Watson-Brenndauer ist
   in °KW drehzahlunabhängig (Bezugsdauer 125 °KW). Die Rauchgrenze steckt deshalb in der Volllastmenge (λ über
   Drehzahl) des Presets. Die Standalone-ECU steuert nur Ottomotoren.
+- **OEM-Momentenstruktur** (ECU → Einstellungen → „Momentenstruktur (OEM)“, nach Bosch ME7): Das Fahrpedal
+  wird zum Wunschmoment in % des Volllastmoments (Kennfeld „Fahrerwunsch-Moment“), begrenzt durch die
+  Momentenbegrenzung. Mit dem Verlustmoment (Reibung, Ladungswechsel; Kennlinie „Verlustmoment“) wird daraus die
+  Soll-Füllung. Der **Luftpfad** stellt die Drosselklappe mit einer Vorsteuerung DK = g · Füllung · Drehzahl
+  (gedrosselte Strömung: Querschnitt ∝ Luftmassenstrom), adaptiert g und schaltet nahe Volllast voll auf.
+  Bei Turbomotoren folgt der Ladedruck-Sollwert der Soll-Füllung. Der **Zündpfad** nimmt einen
+  Füllungsüberschuss sofort über den Zündwirkungsgrad η = 1 − 4,5·10⁻⁴·Δ² weg, z. B. beim Gaswegnehmen
+  (Saugrohr leert sich verzögert), oder hält eine **Momentenreserve** (mehr Luft, spätere Zündung) unter Last
+  und im Leerlauf. Getestet: Moment an der Kupplung ±5 Prozentpunkte um den Wunsch, volles Pedal = Volllastmoment,
+  Reserve 10 % → Füllung ×1,1 bei Zündwirkungsgrad 1/1,1, Gaswegnehmen: Moment im ersten Arbeitsspiel deutlich
+  stärker reduziert als bei der klassischen E-Gas-Kennlinie.
+  Grenze: Der Zündwirkungsgrad bezieht sich auf den Basis-Zündwinkel (kein eigenes Optimal-Zündkennfeld); liegt
+  die Basis nicht genau bei MBT, gibt die Reserve im Modell etwas mehr Moment als vorgesehen.
+- **Offen**: Zweitakt (Spülung über Schlitze, Kurbelkammerpumpe, 360°-Arbeitsspiel) und Wankel (Kammergeometrie
+  des Kreiskolbens, drei Kammern je Läufer, Exzenterwelle) brauchen eigene Kinematik- und Ladungswechselmodelle
+  im Kern (bisher 720°-Viertakt mit Ventilen) und sind noch nicht umgesetzt.
 
 ### Phase 7 enthält
 

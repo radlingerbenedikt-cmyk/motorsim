@@ -1,8 +1,8 @@
-# Validierungsbericht Phase 1–5 und 7 – Physik-Kern, Gasdynamik, Kurbel- und Ventiltrieb, Mehrzylinder, Prüfstand, ECU, Aufladung, Klopfen, Schäden, Serienmotoren
+# Validierungsbericht Phase 1–7 – Physik-Kern, Gasdynamik, Kurbel- und Ventiltrieb, Mehrzylinder, Prüfstand, ECU, Aufladung, Klopfen, Schäden, Diesel, Serienmotoren
 
-Erstellt: 2026-12-14T15:02:41.359Z  
+Erstellt: 2026-12-14T17:39:20.404Z  
 Motor: Referenz-Einzylinder 0,5 l (Phase-1-Modell, 0D); Modell-R4 2,0 l Sauger (4V DOHC)  
-Ergebnis: **137 bestanden, 0 nicht bestanden** (Laufzeit 520.8 s)
+Ergebnis: **154 bestanden, 0 nicht bestanden** (Laufzeit 506.6 s)
 
 
 ## Erhaltung
@@ -257,6 +257,26 @@ Ergebnis: **137 bestanden, 0 nicht bestanden** (Laufzeit 520.8 s)
 | Öldruck kalt (20 °C, 6000 1/min) = Überdruckventil | 1.000 | - | 0.999 … 1.001 | Überdruckventil begrenzt | ✅ |
 | Turbo-Überdrehzahl 112 %: Verdichterrad geborsten | 1.000 | - | 1.000 … 1.000 | Berstdrehzahl ≈ 110 % der zulässigen Drehzahl | ✅ |
 
+## Diesel (VW 1.9 SDI, 2400 1/min)
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Energiebilanz geschlossen | 1.30e-4 | - | 0.0 … 1.00e-3 | 1. Hauptsatz, Kraftstoff in den geschlossenen Zylinder eingespritzt | ✅ |
+| Massenbilanz geschlossen | 3.21e-4 | - | 0.0 … 2.00e-3 | Massenerhaltung | ✅ |
+| λ im Zylinder = λ-Vorgabe (Einspritzmenge aus der Luftmasse) | 1.000 | - | 0.980 … 1.020 | Mengenregelung: m_K = m_L/(λ·L_st) | ✅ |
+| Spez. Verbrauch b_e an der Rauchgrenze | 220.8 | g/kWh | 200.0 … 250.0 | Heywood ch. 15; Mollenhauer: kleiner DI-Saugdiesel 205–240 g/kWh | ✅ |
+| Spitzendruck | 78.438 | bar | 60.000 … 110.0 | Saugdiesel ε ≈ 19 (Mollenhauer, Handbuch Dieselmotoren) | ✅ |
+| Abgastemperatur an der Rauchgrenze | 674.3 | °C | 550.0 … 800.0 | Heywood ch. 14 | ✅ |
+| Zündverzug Simulation / Handrechnung Hardenburg-Hase (2.76 °KW = 0.19 ms) | 1.002 | - | 0.900 … 1.100 | Hardenburg & Hase, SAE 790493 (Heywood Gl. 10.37) | ✅ |
+| Zündverzug im Bereich direkteinspritzender Diesel | 2.764 | °KW | 1.000 … 15.000 | Heywood ch. 10.6 | ✅ |
+| Kältere Ladung (−100 K) verlängert den Zündverzug (bei 55 bar schwache Temperaturabhängigkeit; stärker bei niedrigem Druck (Kaltstart)) | 1.090 | × | 1.020 … 3.000 | Arrhenius-Ansatz, Heywood ch. 10.6 | ✅ |
+| Cetanzahl 40 statt 52 verlängert den Zündverzug | 1.075 | × | 1.020 … 2.000 | E_A = 618 840/(CZ + 25) | ✅ |
+| Längerer Zündverzug → größerer vorgemischter Anteil β (Watson) | 0.300 | - | 0.050 … 1.000 | Watson, Pilley & Marzouk, SAE 800029 | ✅ |
+| Mehr Kraftstoff (λ 2,0 → 1,25): Drehmoment steigt | 1.580 | × | 1.300 … 1.800 | Qualitätsregelung des Diesels | ✅ |
+| Mehr Kraftstoff: Abgastemperatur steigt | 188.2 | K | 80.000 … 500.0 | Heywood ch. 14 | ✅ |
+| Früherer Spritzbeginn (14° statt 2° v. OT): Spitzendruck steigt | 33.099 | bar | 5.000 … 60.000 | Heywood ch. 10 | ✅ |
+| Früherer Spritzbeginn: Verbrennungsschwerpunkt früher | 12.036 | °KW | 6.000 … 14.000 | Verschiebung ≈ Spritzbeginn-Differenz | ✅ |
+
 ## Preset Honda K20A2
 
 | Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
@@ -291,3 +311,10 @@ Ergebnis: **137 bestanden, 0 nicht bestanden** (Laufzeit 520.8 s)
 |---|---|---|---|---|---|
 | Nennleistung: Abweichung Simulation/Hersteller (Sim 153.0 kW @ 6000 · Hersteller 147 kW @ 5100 1/min) | 4.055 | % | -8.000 … 8.000 | VW Pressemappe Golf V GTI, 200 PS (EWG80/1269) | ✅ |
 | Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 273 Nm @ 4000 · Hersteller 280 Nm @ 1800–5000 1/min) | -2.328 | % | -8.000 … 8.000 | VW Pressemappe Golf V GTI, 200 PS (EWG80/1269) | ✅ |
+
+## Preset VW 1.9 SDI (Diesel)
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Nennleistung: Abweichung Simulation/Hersteller (Sim 51.2 kW @ 4800 · Hersteller 50 kW @ 4200 1/min) | 2.326 | % | -8.000 … 8.000 | VW Pressedaten Golf IV SDI, 68 PS (EWG80/1269) | ✅ |
+| Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 132 Nm @ 3200 · Hersteller 133 Nm @ 2200–2600 1/min) | -0.508 | % | -8.000 … 8.000 | VW Pressedaten Golf IV SDI, 68 PS (EWG80/1269) | ✅ |
