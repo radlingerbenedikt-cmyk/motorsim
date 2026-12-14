@@ -3,6 +3,8 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // Relative Pfade: die App läuft unter / und unter /<repo>/ (GitHub Pages).
+  base: './',
   plugins: [react(), tailwindcss()],
   worker: { format: 'es' },
   test: {
