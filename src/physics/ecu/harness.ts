@@ -14,6 +14,7 @@ import type { EngineControl, EngineResult, EngineSim } from '../engine/engineSim
 import { injectedMass } from '../engine/injector';
 import type { VvaState } from '../engine/valvetrain';
 import type { EcuConfig } from './config';
+import { fuelFactor, noFaults, type FaultSet } from './faults';
 import { lag, mafVoltage, SENSOR_TAU } from './sensors';
 import { StandaloneEcu, type EcuOutput, type EcuSensors } from './standalone';
 
@@ -51,14 +52,19 @@ export class EcuHarness {
   vva: VvaState = { intakeAdvance: 0, exhaustRetard: 0, liftFraction: 1 };
   last: { out: EcuOutput; sensors: EcuSensors; control: EngineControl } | null = null;
 
-  constructor(cfg: EcuConfig, running: boolean, throttle0: number) {
+  /** plant-side faults (training mode) */
+  readonly faults: FaultSet;
+
+  constructor(cfg: EcuConfig, running: boolean, throttle0: number, faults?: FaultSet | null) {
     this.ecu = new StandaloneEcu(cfg, running);
     this.throttle = throttle0;
+    this.faults = faults ?? noFaults();
   }
 
   /** sensor readings from the last engine cycle */
   sensors(r: EngineResult | null, inp: HarnessInputs): EcuSensors {
     const dt = inp.dt;
+    const F = this.faults;
     const pMan = r ? r.pPlenumMean : inp.pAmb;
     const airKgH = r ? r.mAir * (inp.rpm / 120) * 3600 : 0;
     let lam = NaN;
@@ -67,13 +73,13 @@ export class EcuHarness {
       for (const l of r.lambdaExhaust) s += Math.min(l, 10);
       lam = s / r.lambdaExhaust.length;
     }
-    this.sMap = lag(this.sMap, pMan / 1000, dt, SENSOR_TAU.map);
-    this.sMaf = lag(this.sMaf, mafVoltage(airKgH), dt, SENSOR_TAU.maf);
-    this.sLam = lag(this.sLam, lam, dt, SENSOR_TAU.lambda);
+    this.sMap = lag(this.sMap, (F.mapGain * pMan) / 1000, dt, SENSOR_TAU.map);
+    this.sMaf = lag(this.sMaf, mafVoltage(F.mafGain * airKgH), dt, SENSOR_TAU.maf);
+    this.sLam = lag(this.sLam, lam + F.lambdaOffset, dt, SENSOR_TAU.lambda);
     // IAT sensor sits in the plenum: on charged engines it reads the charge air after
     // the intercooler, otherwise the ambient air
     const Tin = r?.boost && r.boost.kind !== 'none' ? r.boost.TIC : inp.Tamb;
-    this.sIat = lag(this.sIat, Tin - 273.15, dt, SENSOR_TAU.iat);
+    this.sIat = lag(this.sIat, Tin + F.iatOffset - 273.15, dt, SENSOR_TAU.iat);
     // Knock sensor: band-pass (≈ 6–15 kHz) amplitude ≈ MAPO of the cylinder, attenuated with the
     // distance to the sensor (one sensor between cylinders 2 and 3: ±10 % per cylinder pitch),
     // plus the mechanical background noise (valve seating, piston slap) rising with speed
@@ -87,7 +93,7 @@ export class EcuHarness {
       const u = this.noiseSeed / 2 ** 32;
       knock.push((r!.cylinders[i].mapo / 1e5) * (1 - 0.1 * dist) + noise * (0.5 + u));
     }
-    this.sClt = lag(this.sClt, inp.coolant - 273.15, dt, SENSOR_TAU.clt);
+    this.sClt = lag(this.sClt, inp.coolant + F.cltOffset - 273.15, dt, SENSOR_TAU.clt);
     return {
       rpm: inp.rpm,
       map: this.sMap,
@@ -128,12 +134,13 @@ export class EcuHarness {
     const pMan = r ? r.pPlenumMean : inp.pAmb;
     const fuel: number[] = [];
     const injAngle: number[] = [];
-    for (const pw of out.pw) {
+    out.pw.forEach((pw, i) => {
       const m = injectedMass(hw, pw, period, inp.vbat, pMan, inp.pAmb, sim.fuel.density);
-      fuel.push(pw > 0 ? m.mass : 0);
+      fuel.push(pw > 0 ? m.mass * fuelFactor(this.faults, i) : 0);
       injAngle.push(Math.max(m.pulse * 6 * inp.rpm, 1));
-    }
-    const control: EngineControl = { fuel, injAngle, eoi: out.eoi, spark: out.spark, ignite: out.ignite };
+    });
+    const ignite = this.faults.deadCoils.length ? out.ignite.map((on, i) => on && !this.faults.deadCoils.includes(i)) : out.ignite;
+    const control: EngineControl = { fuel, injAngle, eoi: out.eoi, spark: out.spark, ignite };
     sim.setControl(control, initFilm);
     if (sim.boost) sim.setBoostCommand(out.boost);
     sim.setPortWallTemp(inp.coolant);

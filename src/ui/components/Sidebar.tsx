@@ -10,6 +10,8 @@ import { defaultEcuConfig, ecuEngineData } from '../../physics/ecu/config';
 import { Tip } from './Tip';
 import { download } from '../exportUtils';
 import { engineDb, type StoredEngine } from '../../storage/db';
+import { ENGINE_PRESETS, presetById } from '../../physics/presets/presets';
+import { loadPreset } from '../presetActions';
 
 function Group({ g, open: initial, children }: { g: ParamGroup | { title: string }; open?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(initial ?? false);
@@ -63,6 +65,44 @@ function Derived({ cfg, rpm }: { cfg: EngineConfig; rpm: number }) {
   );
 }
 
+function PresetPicker() {
+  const { presetId, training } = useStore();
+  const p = presetId ? presetById(presetId) : undefined;
+  return (
+    <div className="border-b border-slate-800 px-3 py-2 text-xs">
+      <label className="flex items-center justify-between gap-2">
+        <span className="flex items-center font-semibold uppercase tracking-wide text-amber-300">
+          Serienmotor
+          <Tip text="Reale Motoren mit Herstellerdaten (Phase 7). Volllast-Leistung und -Drehmoment werden gegen die Herstellerangabe auf ±8 % validiert (Reiter Validierung). Lädt Motor, Volllast-Betriebspunkt bei Nennleistung und die Zündwinkel für den Prüfstand." />
+        </span>
+        <select
+          className="min-w-0 flex-1 rounded border border-slate-600 bg-slate-800 px-1 py-0.5 text-slate-100"
+          value={presetId ?? ''}
+          disabled={!!training}
+          onChange={(e) => e.target.value && loadPreset(e.target.value)}
+        >
+          <option value="">– eigener Motor –</option>
+          {ENGINE_PRESETS.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {p && (
+        <div className="mt-1 space-y-0.5 text-slate-400">
+          <div>{p.vehicle}</div>
+          <div>
+            Hersteller: {p.reference.powerKW} kW @ {p.reference.powerRpm} · {p.reference.torqueNm} Nm @{' '}
+            {Array.isArray(p.reference.torqueRpm) ? p.reference.torqueRpm.join('–') : p.reference.torqueRpm} 1/min ({p.reference.standard})
+          </div>
+          <div className="text-slate-500">Geschätzt: {p.estimated.join(', ')}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Sidebar() {
   const { cfg, op, set } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -72,12 +112,13 @@ export function Sidebar() {
   const updateCfg = (path: string, v: number) => {
     let n = v;
     if (path.endsWith('.count')) n = Math.round(v);
-    set({ cfg: setPath(cfg, path, n) });
+    set({ cfg: setPath(cfg, path, n), presetId: null });
   };
   const updateOp = (path: string, v: number) => set({ op: setPath(op, path, v) });
 
   return (
     <aside className="h-full w-[340px] shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/60">
+      <PresetPicker />
       <Group g={OPERATING_GROUP} open>
         {OPERATING_GROUP.params.map((p) => (
           <ParamField key={p.path} def={p} source={op} onChange={(v) => updateOp(p.path, v)} />
@@ -89,7 +130,6 @@ export function Sidebar() {
           </span>
           <select className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5 text-slate-100" value={cfg.fuelId} onChange={(e) => set({ cfg: { ...cfg, fuelId: e.target.value } })}>
             {Object.values(FUELS)
-              .filter((f) => f.kind === 'otto')
               .map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
@@ -116,14 +156,14 @@ export function Sidebar() {
             <button className="btn" onClick={refreshSaved}>Liste laden</button>
             <button className="btn" onClick={() => download(`${cfg.name}.json`, JSON.stringify({ format: 'motorsim-engine', version: 2, cfg }, null, 2), 'application/json')}>JSON-Export</button>
             <button className="btn" onClick={() => fileRef.current?.click()}>JSON-Import</button>
-            <button className="btn" onClick={() => set({ cfg: defaultEngine() })}>Standard R4</button>
-            <button className="btn" onClick={() => set({ cfg: referenceSingleCylinder() })}>Referenz-Einzylinder</button>
+            <button className="btn" onClick={() => set({ cfg: defaultEngine(), presetId: null })}>Standard R4</button>
+            <button className="btn" onClick={() => set({ cfg: referenceSingleCylinder(), presetId: null })}>Referenz-Einzylinder</button>
             <button
               className="btn"
               title="Turbo-Vierzylinder (ε = 9,6, Log-Krümmer, Abgasturbolader mit Wastegate, Ladeluftkühler) mit passender Turbo-Basiskalibrierung der ECU"
               onClick={() => {
                 const c = turboEngine();
-                set({ cfg: c, ecu: defaultEcuConfig(ecuEngineData(c)), engineDamage: null });
+                set({ cfg: c, ecu: defaultEcuConfig(ecuEngineData(c)), engineDamage: null, presetId: null });
               }}
             >
               Turbo R4

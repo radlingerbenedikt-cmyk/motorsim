@@ -12,6 +12,7 @@ npm run dev        # Web-App unter http://localhost:5173
 npm test           # Unit-Tests (Vitest) inkl. Validierung
 npm run validate   # erzeugt docs/validation-report.md
 npm run bench      # Rechenzeit pro Arbeitsspiel
+npx tsx scripts/calibratePresets.ts [id]   # Zündwinkel der Serienmotoren neu bestimmen
 npm run build      # Produktions-Build nach dist/
 ```
 
@@ -24,8 +25,8 @@ npm run build      # Produktions-Build nach dist/
 | 3 | Prüfstand (Wirbelstrombremse, Rolle), DIN/EWG/SAE-Korrektur, Logger, Instrumente | **fertig** |
 | 4 | ECU Standalone (Speed-Density, Alpha-N, MAF), Kennfeld-Editor | **fertig** |
 | 5 | Aufladung, Klopfmodell (Douaud-Eyzat), Schadensmodell | **fertig** |
-| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | offen |
-| 7 | Presets mit ±8 %-Validierung, Trainingsmodus | offen |
+| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | **Diesel fertig**, Rest offen |
+| 7 | Presets mit ±8 %-Validierung, Trainingsmodus | **fertig** |
 
 ### Phase 1 enthält
 
@@ -164,7 +165,51 @@ npm run build      # Produktions-Build nach dist/
   und Einfluss der Trägheit, Roots-Ladedruck, Douaud-Eyzat gegen Handrechnung, Oktan-/Temperatur-/Zündeinfluss
   auf das Klopfen, COV(p_mi), ECU-Ladedruck- und Klopfregelung, Schadensgrenzen gegen Handrechnung.
 
-Validierungsbericht (Phase 1 bis 5, automatisch erzeugt mit `npm run validate`):
+### Phase 6 enthält (bisher)
+
+- **Diesel mit Direkteinspritzung**: Kraftstoff wird zum Spritzbeginn in den geschlossenen Zylinder gegeben
+  (Verdampfungswärme aus der Ladung), Zündverzug nach Hardenburg & Hase (Cetanzahl, Druck, Temperatur,
+  Kolbengeschwindigkeit), Brennverlauf nach Watson mit vorgemischtem und diffusionsgesteuertem Anteil – ein
+  langer Zündverzug (kalt, niedrige Cetanzahl) gibt mehr vorgemischte Verbrennung und steileren Druckanstieg.
+  Last über die Menge (λ), „Zündzeitpunkt“ ist beim Diesel der Spritzbeginn. Serienmotor VW 1.9 SDI.
+- **Validierung**: Energie-/Massenbilanz mit Einspritzung in den Zylinder, Zündverzug gegen Handrechnung,
+  Verbrauch, Spitzendruck und Abgastemperatur gegen Lehrbuchbereiche, Trends für Menge und Spritzbeginn.
+- **Grenzen**: Einspritzverlauf, Strahlausbreitung und Ruß/NOx werden nicht gerechnet; die Watson-Brenndauer ist
+  in °KW drehzahlunabhängig (Bezugsdauer 125 °KW). Die Rauchgrenze steckt deshalb in der Volllastmenge (λ über
+  Drehzahl) des Presets. Die Standalone-ECU steuert nur Ottomotoren.
+
+### Phase 7 enthält
+
+- **Serienmotoren** (Auswahl oben in der linken Leiste): Motor, Volllast-Betriebspunkt bei Nennleistung und die
+  klopfbegrenzten MBT-Zündwinkel für den Prüfstand werden geladen.
+
+  | Motor | Fahrzeug | Hersteller | Simulation | Abweichung P / M |
+  |---|---|---|---|---|
+  | Honda K20A2, 2,0 l R4 i-VTEC | Civic Type R (EP3) | 147 kW / 196 Nm (EWG) | 147,0 kW / 194 Nm | 0,0 % / −0,8 % |
+  | Mazda B6ZE, 1,6 l R4 16V | MX-5 (NA) 1.6 | 85 kW / 136 Nm (DIN) | 88,2 kW / 143 Nm | +3,8 % / +5,1 % |
+  | BMW S54B32, 3,2 l R6 Doppel-VANOS | M3 (E46) | 252 kW / 365 Nm (EWG) | 233,0 kW / 340 Nm | −7,5 % / −6,9 % |
+  | GM LS3, 6,2 l V8 OHV | Corvette (C6) | 321 kW / 575 Nm (SAE) | 305,9 kW / 566 Nm | −4,7 % / −1,5 % |
+  | VW EA113 2.0 TFSI (BWA) | Golf V GTI | 147 kW / 280 Nm (EWG) | 153,0 kW / 273 Nm | +4,1 % / −2,3 % |
+  | VW 1.9 SDI (AQM), Saugdiesel | Golf IV SDI | 50 kW / 133 Nm (EWG) | 51,2 kW / 132 Nm | +2,5 % / −0,4 % |
+
+  Veröffentlicht sind Bohrung, Hub, Verdichtung, Bauform, Ventiltrieb und – teilweise – Ventilgrößen. Was die
+  Hersteller nicht veröffentlichen (Kanaldurchfluss, Nockendaten, Rohrlängen, VANOS-/Ladedruck-Sollwerte), ist
+  geschätzt und je Motor in der Oberfläche und in `src/physics/presets/presets.ts` aufgeführt. Die Validierung
+  rechnet die Volllastkurve bei den Bezugsbedingungen der jeweiligen Norm (EWG/SAE: 99 kPa trocken, 25 °C;
+  DIN 70020: 101,3 kPa, 20 °C) und vergleicht Maximum von Leistung und Moment mit der Herstellerangabe.
+- **Trainingsmodus** (Reiter *Training*): 10 Werkstattaufträge mit Kundenbeanstandung. Im Standardmotor steckt
+  jeweils ein versteckter Fehler: Kühlmittel-, MAP- oder Lambdasensor falsch, Einspritzventil verstopft,
+  Kraftstoffdruck zu niedrig, Zündspule defekt, Zahnriemen übergesprungen, Katalysator oder Luftfilter zugesetzt,
+  falscher Kraftstoff. Sensor- und Aktorfehler sitzen im Kabelbaum zwischen ECU und Motor
+  (`src/physics/ecu/faults.ts`): Die ECU rechnet weiter mit ihrer Abstimmung, die Symptome (Gemischabweichung,
+  Adaption, Klopfrücknahme, Aussetzer, Leistungsverlust) entstehen aus der Physik. Diagnose aus einer Liste,
+  Hinweise auf Abruf, Punktewertung und Erklärung Ursache → Physik → Symptom → Werkstattprüfung.
+- **Validierung**: Volllastkurven der sechs Serienmotoren gegen Herstellerangaben (±8 %), Hubraum aus
+  Bohrung/Hub, klopffreie Werks-Zündwinkel; Fehlerbilder: Sensorfehler wirken nur auf die ECU-Sicht, tote
+  Zündspule kostet am Prüfstand etwa einen Zylinder, verstopfter Kat/Luftfilter und versetzte Steuerzeiten
+  zeigen das Lehrbuch-Symptom.
+
+Validierungsbericht (Phase 1 bis 5 und 7, automatisch erzeugt mit `npm run validate`):
 [`docs/validation-report.md`](docs/validation-report.md).
 
 Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`](docs/physik-annahmen.md).
@@ -196,6 +241,11 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
   Motor mit zu großem Verdichter.
 - Schadensmodell: konzentrierte Bauteiltemperaturen und Miner-Summen mit geschätzten Konstanten (offen in
   `docs/physik-annahmen.md`); kein Rissfortschritt, keine Verschleißgeschichte über Stunden.
+- Serienmotoren: Die Abweichungen sind nicht gleich verteilt. Motoren mit sehr hohem Saugmotor-Mitteldruck
+  (BMW S54: 14,1 bar) liegen am unteren Rand des ±8-%-Bandes; die Resonanzaufladung realer Hochleistungs-Saugmotoren
+  bildet das Modell mit geschätzten Rohrlängen nicht vollständig nach. Beim Turbomotor wird der Ladedruck-Sollwert
+  als Kalibriergröße verwendet: Die Simulation erreicht 280 Nm mit ≈ 0,5 bar statt der realen ≈ 0,8–0,9 bar, weil
+  der Werks-Zündwinkel real stärker klopfbegrenzt ist als im Modell.
 - Leerlauf des Standardmotors bei ≈ 58 kPa: Mit der langen Seriennocke (240° @ 1 mm) und dem hohen Restgasanteil
   bei kleiner Last (≈ 30–35 %) brennt das Gemisch im Modell sehr langsam (Verdünnungsterm der Flammengeschwindigkeit
   nach Metghalchi & Keck, gültig bis ≈ 20 % Restgas). Reale Motoren leerlaufen bei 30–40 kPa. Nach dem Start schwingt
@@ -214,7 +264,9 @@ src/physics/        reines TypeScript, ohne UI-Abhängigkeit
   boost/            Verdichter, Turbine, Kompressor, Wastegate, Ladeluftkühler, Gesamtsystem
   ecu/              Standalone-ECU: Kennfelder, Sensoren, Steuergerät, Kabelbaum (Aktoren)
   dyno/             Prüfstand, Bremse, Regler, Fahrzeug, Thermik, Korrektur
-  validation/       Validierung gegen Theorie und Bericht
+  presets/          Serienmotoren (Phase 7)
+  training/         Werkstattaufträge des Trainingsmodus (Phase 7)
+  validation/       Validierung gegen Theorie, Serienmotoren und Bericht
   __tests__/        Vitest
 src/worker/         Web Worker (Physik läuft nicht im UI-Thread)
 src/state/          Zustand-Store

@@ -267,7 +267,7 @@ export const FUELS: Record<string, FuelSpec> = {
     MON: 20,
     cetane: 52,
     kind: 'diesel',
-    note: 'DIN EN 590, Cetanzahl ≥ 51. Dieselverbrennung folgt in Phase 6.',
+    note: 'DIN EN 590, Cetanzahl ≥ 51. Nur für Dieselmotoren (Selbstzündung, hohe Verdichtung ε ≈ 16–22): Zündzeitpunkt = Spritzbeginn, λ = Last.',
   },
 };
 

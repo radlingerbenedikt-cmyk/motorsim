@@ -37,7 +37,7 @@ import { BoostSystem, type BoostResult } from '../boost/system';
 import type { BoostCommand } from '../boost/config';
 import { makeRng } from '../combustion/knock';
 import { reactProducts, sampleLambda } from '../combustion/products';
-import { airComposition } from '../thermo/air';
+import { airComposition, dryAirMass } from '../thermo/air';
 import { buildFuel, FUELS, liquidFuelEnthalpy, type FuelModel } from '../thermo/fuels';
 import { makeThermoContext, newComposition, totalMass, type Composition, type ThermoContext } from '../thermo/mixture';
 import { CO2, FUEL, H2O, MOLAR_MASS_FIXED, N2, NSPEC, O2 } from '../thermo/species';
@@ -268,6 +268,8 @@ export class EngineSim {
   readonly test: TestMode;
   readonly geo: Geometry;
   readonly fuel: FuelModel;
+  /** compression ignition (diesel, direct injection) */
+  readonly ci: boolean;
   readonly ctx: ThermoContext;
   readonly net: GasNetwork;
   readonly cyls: Cylinder[] = [];
@@ -328,6 +330,7 @@ export class EngineSim {
     const spec = FUELS[cfg.fuelId];
     if (!spec) throw new Error(`Unbekannter Kraftstoff ${cfg.fuelId}`);
     this.fuel = buildFuel(spec);
+    this.ci = spec.kind === 'diesel';
     this.ctx = makeThermoContext(this.fuel);
     this.firing = firingAngles(cfg.layout);
     if (!this.firing.valid) throw new Error(this.firing.message);
@@ -720,7 +723,8 @@ export class EngineSim {
   private freshMixture(): Composition {
     const y = newComposition();
     y.set(this.yAir);
-    y[FUEL] = this.dryAirFracAmb / (this.op.lambda * this.fuel.afrStoich);
+    // diesel: the intake carries air only, the fuel is injected into the cylinder
+    y[FUEL] = this.ci ? 0 : this.dryAirFracAmb / (this.op.lambda * this.fuel.afrStoich);
     const s = totalMass(y);
     for (let i = 0; i < NSPEC; i++) y[i] /= s;
     return y;
@@ -992,43 +996,61 @@ export class EngineSim {
         if (c.mode === 'twoZone') {
           p.intake.cdaFwd = p.intake.cdaRev = p.exhaust.cdaFwd = p.exhaust.cdaRev = 0;
         }
-        // fuel injection into the port, window [injEnd − win, injEnd) in local angle
-        // (wraps around −360/360 for long pulses)
-        const win = winOf(i);
-        const injStart = injEnd - win;
-        const rel = (((tl - injStart) % 720) + 720) % 720;
-        if (!this.test.closedValves && rel < dTheta - 1e-9) {
-          this.fuelPlan[i] = ctl ? ctl.fuel[i] : (this.airLast[i] / (op.lambda * this.fuel.afrStoich)) * this.lambdaCorr[i];
-        }
-        if (!this.tbi && !this.test.closedValves && rel < win - 1e-9) {
-          const dF = (this.fuelPlan[i] * dTheta) / win;
-          if (dF > 0) {
-            this.injected += dF;
-            let gas = dF;
-            if (ctl) {
-              // wall film and cold-wall liquid loss (fuelFilm.ts)
-              const lost = lossFrac * dF;
-              const toFilm = fp.X * dF;
-              this.lost += lost;
-              this.film[i] += toFilm;
-              gas = dF - lost - toFilm;
-            }
-            if (gas > 0) {
-              this.net.addSpecies(this.ports[i].port, FUEL, gas, gas * hFuel);
-              this.acc.fuel += gas;
-              this.acc.hFuel += gas * hFuel;
+        if (this.ci) {
+          // diesel: direct injection into the closed cylinder at the start of injection
+          // (spray and evaporation are not resolved: the fuel enters as vapour, its heat of
+          // vaporisation is taken from the charge; combustion/diesel.ts)
+          const soi = -c.sparkAdvance;
+          if (!open && tl <= soi + 1e-9 && soi < tl + dTheta - 1e-9) {
+            const mF = ctl ? ctl.fuel[i] : dryAirMass(c.node.m) / (op.lambda * this.fuel.afrStoich);
+            if (mF > 0) {
+              // trapped λ of the diesel: air at IVC against the injected fuel
+              if (c.acc.ivc) c.acc.ivc.lambda = dryAirMass(c.node.m) / ((mF + c.node.m[FUEL]) * this.fuel.afrStoich);
+              this.injected += mF;
+              this.net.addSpecies(c.node, FUEL, mF, mF * hFuel);
+              this.acc.fuel += mF;
+              this.acc.hFuel += mF * hFuel;
             }
           }
-        }
-        if (ctl && !this.tbi && this.film[i] > 0) {
-          const ev = filmEvaporation(this.film[i], fp.tau, dt);
-          this.film[i] -= ev;
-          this.net.addSpecies(this.ports[i].port, FUEL, ev, ev * hFuel);
-          this.acc.fuel += ev;
-          this.acc.hFuel += ev * hFuel;
+        } else {
+          // fuel injection into the port, window [injEnd − win, injEnd) in local angle
+          // (wraps around −360/360 for long pulses)
+          const win = winOf(i);
+          const injStart = injEnd - win;
+          const rel = (((tl - injStart) % 720) + 720) % 720;
+          if (!this.test.closedValves && rel < dTheta - 1e-9) {
+            this.fuelPlan[i] = ctl ? ctl.fuel[i] : (this.airLast[i] / (op.lambda * this.fuel.afrStoich)) * this.lambdaCorr[i];
+          }
+          if (!this.tbi && !this.test.closedValves && rel < win - 1e-9) {
+            const dF = (this.fuelPlan[i] * dTheta) / win;
+            if (dF > 0) {
+              this.injected += dF;
+              let gas = dF;
+              if (ctl) {
+                // wall film and cold-wall liquid loss (fuelFilm.ts)
+                const lost = lossFrac * dF;
+                const toFilm = fp.X * dF;
+                this.lost += lost;
+                this.film[i] += toFilm;
+                gas = dF - lost - toFilm;
+              }
+              if (gas > 0) {
+                this.net.addSpecies(this.ports[i].port, FUEL, gas, gas * hFuel);
+                this.acc.fuel += gas;
+                this.acc.hFuel += gas * hFuel;
+              }
+            }
+          }
+          if (ctl && !this.tbi && this.film[i] > 0) {
+            const ev = filmEvaporation(this.film[i], fp.tau, dt);
+            this.film[i] -= ev;
+            this.net.addSpecies(this.ports[i].port, FUEL, ev, ev * hFuel);
+            this.acc.fuel += ev;
+            this.acc.hFuel += ev * hFuel;
+          }
         }
       }
-      if (ctl && this.tbi && !this.test.closedValves) {
+      if (ctl && this.tbi && !this.ci && !this.test.closedValves) {
         // single-point (throttle-body) injection: commanded mass spread evenly over the cycle
         let tot = 0;
         for (let i = 0; i < this.nCyl; i++) tot += ctl.fuel[i];

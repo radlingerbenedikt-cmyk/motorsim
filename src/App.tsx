@@ -6,6 +6,7 @@ import { SweepView } from './ui/views/SweepView';
 import { DynoView } from './ui/views/DynoView';
 import { EcuView } from './ui/views/EcuView';
 import { ValidationView } from './ui/views/ValidationView';
+import { TrainingView } from './ui/views/TrainingView';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'builder', label: 'Motor-Builder' },
@@ -13,6 +14,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'sweep', label: 'Sweeps' },
   { id: 'ecu', label: 'ECU & Kennfelder' },
   { id: 'dyno', label: 'Prüfstand' },
+  { id: 'training', label: 'Training' },
   { id: 'validation', label: 'Validierung' },
 ];
 
@@ -22,7 +24,7 @@ export default function App() {
     <div className="flex h-screen flex-col bg-slate-950 text-slate-100">
       <header className="flex items-center gap-4 border-b border-slate-800 bg-slate-900 px-4 py-2">
         <div className="font-semibold tracking-wide">
-          <span className="text-amber-400">MotorSim</span> <span className="text-xs text-slate-400">Motorprüfstand-Simulator · Phase 5: Aufladung, Klopfen & Schadensmodell</span>
+          <span className="text-amber-400">MotorSim</span> <span className="text-xs text-slate-400">Motorprüfstand-Simulator · Phase 7: Serienmotoren & Trainingsmodus</span>
         </div>
         <nav className="ml-6 flex gap-1">
           {TABS.map((t) => (
@@ -53,13 +55,14 @@ export default function App() {
         </div>
       )}
       <div className="flex min-h-0 flex-1">
-        {tab !== 'ecu' && <Sidebar />}
+        {tab !== 'ecu' && tab !== 'training' && <Sidebar />}
         <main className="min-w-0 flex-1 overflow-y-auto">
           {tab === 'builder' && <BuilderView />}
           {tab === 'point' && <PointView />}
           {tab === 'sweep' && <SweepView />}
           {tab === 'ecu' && <EcuView />}
           {tab === 'dyno' && <DynoView />}
+          {tab === 'training' && <TrainingView />}
           {tab === 'validation' && <ValidationView />}
         </main>
       </div>

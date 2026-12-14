@@ -22,6 +22,7 @@ import { burnAngles, type BurnResult } from '../combustion/burnRate';
 import { equivalenceRatio, reactProducts } from '../combustion/products';
 import { ccvSigma, gaussian, ignitionDelay, knockBurnAngle, knockIntensity, octaneIndex } from '../combustion/knock';
 import { fitWiebe, wiebeAngleAt, wiebeX, type WiebeParams } from '../combustion/wiebe';
+import { hardenburgHaseDelay, watsonAngleAt, watsonParams, watsonX, type WatsonParams } from '../combustion/diesel';
 import type { FuelModel } from '../thermo/fuels';
 import {
   cv,
@@ -79,6 +80,8 @@ interface TwoZone {
 
 interface BurnState {
   wiebe: WiebeParams;
+  /** diesel: Watson premixed + diffusion burn (replaces the Wiebe function) */
+  watson?: WatsonParams;
   yU: Composition;
   yP: Composition;
   xr: number;
@@ -89,7 +92,23 @@ interface BurnState {
   knock: { theta: number; x: number; dTheta: number } | null;
 }
 
-export type BurnInfo = (BurnResult & { ca10: number; ca50: number; ca90: number; wiebe: WiebeParams }) | null;
+export type BurnInfo =
+  | (BurnResult & {
+      ca10: number;
+      ca50: number;
+      ca90: number;
+      wiebe: WiebeParams;
+      /** diesel only: Watson parameters, ignition delay [°KW], start of injection [°KW] */
+      watson?: WatsonParams;
+      ignitionDelay?: number;
+      soi?: number;
+    })
+  | null;
+
+/** burned fraction of a burn law (Wiebe or Watson) */
+function lawX(b: { wiebe: WiebeParams; watson?: WatsonParams }, theta: number): number {
+  return b.watson ? watsonX(b.watson, theta) : wiebeX(b.wiebe, theta);
+}
 
 /** per-cycle accumulators of one cylinder */
 export interface CylAcc {
@@ -175,6 +194,12 @@ export class Cylinder {
   /** cycles without combustion so far (spark cut or mixture outside the flammability limits) */
   misfires = 0;
 
+  /** compression ignition (diesel): sparkAdvance is the start of injection */
+  readonly ci: boolean;
+  /** diesel: angle of auto-ignition of the current cycle (NaN: not yet known) */
+  private ciIgnition = NaN;
+  private ciDelay = NaN;
+  private ciSoi = NaN;
   mode: 'single' | 'twoZone' = 'single';
   private tz: TwoZone | null = null;
   private burn: BurnState | null = null;
@@ -215,6 +240,8 @@ export class Cylinder {
     this.fuel = fuel;
     this.fireAngle = fireAngle;
     this.test = test;
+    this.ci = fuel.spec.kind === 'diesel';
+    if (this.ci) this.knockEnabled = false;
   }
 
   /** local angle θ ∈ [−360, 360) of this cylinder for global angle θ_g */
@@ -264,6 +291,7 @@ export class Cylinder {
     this.acc = newCylAcc();
     this.sparkPending = theta <= -this.sparkAdvance;
     this.burnInfo = null;
+    this.ciIgnition = NaN;
   }
 
   /* ---------------- events at the start of a crank step ---------------- */
@@ -295,6 +323,21 @@ export class Cylinder {
       this.woschniPhase = 'gasExchange';
     }
     const thetaSpark = -this.sparkAdvance;
+    if (this.ci) {
+      // diesel: start of injection → ignition delay → auto-ignition
+      if (this.sparkPending && theta >= thetaSpark - 1e-9 && theta < 180) {
+        this.sparkPending = false;
+        if (!open && this.mode === 'single') this.scheduleAutoIgnition(theta);
+        else this.misfires++;
+      }
+      if (Number.isFinite(this.ciIgnition) && theta >= this.ciIgnition - 1e-9) {
+        const at = this.ciIgnition;
+        this.ciIgnition = NaN;
+        if (!open && this.mode === 'single' && this.node.m[FUEL] > 1e-12) this.igniteCI(Math.min(theta, at));
+        else this.misfires++;
+      }
+      return;
+    }
     if (this.sparkPending && theta >= thetaSpark - 1e-9 && theta < 180) {
       this.sparkPending = false;
       if (!open && this.mode === 'single' && this.sparkEnabled) this.ignite(theta);
@@ -412,6 +455,68 @@ export class Cylinder {
     };
     const x0 = wiebeX(wiebe, theta);
     this.burn = { wiebe, yU, yP, xr, x: x0, mUrem: c.mass, knock: null };
+    this.tz = { m: c.mass, mU: c.mass * (1 - x0), mB: c.mass * x0, Tu: c.T, Tb: Tad, p: c.p, Vb: 0, thU, thP, yU, yP, x: x0, xr };
+    if (x0 > 0) this.tz.Vb = (this.tz.mB * thP.R * Tad) / c.p;
+    this.mode = 'twoZone';
+    this.woschniPhase = 'combustion';
+  }
+
+  /* ---------------- diesel auto-ignition ---------------- */
+
+  /** ignition delay from the charge state at SOI, compressed isentropically to TDC if SOI is earlier */
+  private scheduleAutoIgnition(theta: number) {
+    const c = this.node;
+    const thetaCh = Math.max(theta, 0);
+    const V = cylVolume(this.geo, theta);
+    const Vch = cylVolume(this.geo, thetaCh);
+    const g = gamma(c.th, c.T);
+    const p = c.p * Math.pow(V / Vch, g);
+    const T = c.T * Math.pow(V / Vch, g - 1);
+    const delay = Math.min(
+      hardenburgHaseDelay({ cetane: this.fuel.spec.cetane ?? 50, meanPistonSpeed: meanPistonSpeed(this.geo, this.rpm), p, T }),
+      90,
+    );
+    this.ciSoi = theta;
+    this.ciDelay = delay;
+    this.ciIgnition = theta + delay;
+  }
+
+  /** auto-ignition: two-zone combustion with the Watson burn law */
+  private igniteCI(theta: number) {
+    const c = this.node;
+    const ctx = this.ctx;
+    const yU = newComposition();
+    for (let i = 0; i < NSPEC; i++) yU[i] = c.m[i] / c.mass;
+    const xr = c.mb / c.mass;
+    const etaC = this.test.etaC ?? this.cfg.combustion.etaC;
+    const yP = reactProducts(ctx, yU, etaC, newComposition());
+    const thU = newMixThermo();
+    const thP = newMixThermo();
+    mixThermo(ctx, yU, thU);
+    mixThermo(ctx, yP, thP);
+    const phi = equivalenceRatio(ctx, yU);
+    const watson = watsonParams(theta, phi, this.ciDelay, this.rpm);
+    const Tad = temperatureFromH(thP, enthalpy(thU, c.T), 2300);
+    const wiebe: WiebeParams = { theta0: theta, dur1: watson.dRef, m1: 2, dur2: watson.dRef, m2: 1, f2: 0 };
+    const ca10 = watsonAngleAt(watson, 0.1);
+    const ca90 = watsonAngleAt(watson, 0.9);
+    this.burnInfo = {
+      SL: NaN,
+      uPrime: NaN,
+      taylorScale: NaN,
+      tauB: NaN,
+      devAngle: ca10 - this.ciSoi,
+      rapidAngle: ca90 - ca10,
+      ca10,
+      ca50: watsonAngleAt(watson, 0.5),
+      ca90,
+      wiebe,
+      watson,
+      ignitionDelay: this.ciDelay,
+      soi: this.ciSoi,
+    };
+    const x0 = watsonX(watson, theta);
+    this.burn = { wiebe, watson, yU, yP, xr, x: x0, mUrem: c.mass, knock: null };
     this.tz = { m: c.mass, mU: c.mass * (1 - x0), mB: c.mass * x0, Tu: c.T, Tb: Tad, p: c.p, Vb: 0, thU, thP, yU, yP, x: x0, xr };
     if (x0 > 0) this.tz.Vb = (this.tz.mB * thP.R * Tad) / c.p;
     this.mode = 'twoZone';
@@ -569,7 +674,7 @@ export class Cylinder {
     // continued in-place combustion after zone merge (late burn into EVO)
     if (this.burn && this.burn.mUrem > 0) {
       const b = this.burn;
-      const x1 = Math.min(Math.max(wiebeX(b.wiebe, theta + h), b.x), 1);
+      const x1 = Math.min(Math.max(lawX(b, theta + h), b.x), 1);
       const hazard = b.x < 1 ? (x1 - b.x) / (1 - b.x) : 1;
       const dm = Math.min(b.mUrem * hazard, b.mUrem);
       for (let i = 0; i < NSPEC; i++) C.m[i] = Math.max(C.m[i] + dm * (b.yP[i] - b.yU[i]), 0);
@@ -640,7 +745,7 @@ export class Cylinder {
   /** burned mass fraction: Wiebe function, after knock onset the end gas burns within dθ_k */
   private xAt(theta: number): number {
     const b = this.burn!;
-    const xw = wiebeX(b.wiebe, theta);
+    const xw = lawX(b, theta);
     const k = b.knock;
     if (!k) return xw;
     const f = Math.min(Math.max((theta - k.theta) / k.dTheta, 0), 1);
@@ -650,8 +755,8 @@ export class Cylinder {
   burnFraction(theta: number): number {
     if (this.tz) return this.tz.x;
     const b = this.burn;
-    if (b) return wiebeX(b.wiebe, theta);
-    if (this.burnInfo) return theta > this.burnInfo.wiebe.theta0 ? Math.min(wiebeX(this.burnInfo.wiebe, theta), 1) : 0;
+    if (b) return lawX(b, theta);
+    if (this.burnInfo) return theta > this.burnInfo.wiebe.theta0 ? Math.min(lawX(this.burnInfo, theta), 1) : 0;
     return 0;
   }
 }

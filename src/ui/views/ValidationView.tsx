@@ -22,7 +22,7 @@ export function ValidationView() {
         <button className="btn-primary" disabled={busy} onClick={run}>
           ▶ Validierung ausführen
         </button>
-        <button className="btn" disabled={!report} onClick={() => download('validierung-phase1.md', reportMarkdown, 'text/markdown')}>
+        <button className="btn" disabled={!report} onClick={() => download('validierungsbericht.md', reportMarkdown, 'text/markdown')}>
           Bericht als Markdown
         </button>
         {report && (
@@ -33,7 +33,7 @@ export function ValidationView() {
       </div>
       <p className="text-xs text-slate-400">
         Prüft den Physik-Kern gegen Theorie (unabhängig gerechneter Kraftstoff-Luft-Gleichraumprozess, Isentrope, Erhaltungssätze) und gegen
-        Lehrbuchbereiche (Heywood, Pischinger). Die Validierung der Serienmotor-Presets (±8 % auf Leistung/Drehmoment) folgt in Phase 7.
+        Lehrbuchbereiche (Heywood, Pischinger). Phase 7: Volllastkurven der Serienmotoren (Honda K20A2, Mazda B6ZE, BMW S54, GM LS3, VW EA113 TFSI) gegen die Herstellerangaben, Ziel ±8 % auf Nennleistung und maximales Drehmoment.
       </p>
       {report && (
         <table className="w-full border-collapse text-xs">

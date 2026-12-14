@@ -48,6 +48,8 @@ import { interp1 } from '../engine/flow';
 import type { EcuConfig, TableId } from '../ecu/config';
 import { cloneEcu } from '../ecu/config';
 import { EcuHarness } from '../ecu/harness';
+import type { FaultSet } from '../ecu/faults';
+import { FUELS } from '../thermo/fuels';
 import { COMPONENT_NAMES, DamageModel, type DamageState } from '../engine/damage';
 import type { EcuInfo, EcuSensors } from '../ecu/standalone';
 import { cloneTable, lookup, lookupCells, type EcuTable } from '../ecu/tables';
@@ -151,6 +153,8 @@ export interface DynoConfig {
   ccv: boolean;
   /** seed of the cycle-to-cycle variation */
   ccvSeed: number;
+  /** hidden plant-side faults of the training mode (null: none) */
+  faults?: FaultSet | null;
 }
 
 export function defaultDynoConfig(): DynoConfig {
@@ -452,6 +456,8 @@ export class DynoSim {
     const T = dyno.test;
     // idle test: driver's foot off the pedal, the idle controller holds the speed
     this.throttle = T.mode === 'idle' ? 0 : T.throttle;
+    if (dyno.ecu.enabled && ecu && FUELS[cfg.fuelId]?.kind === 'diesel')
+      throw new Error('Die Standalone-ECU steuert Ottomotoren. Dieselmotoren bitte ohne ECU prüfen (Spritzbeginn-Kennlinie und λ als Last).');
     if (dyno.ecu.enabled && ecu) {
       const e = cloneEcu(ecu);
       if (T.mode === 'mapgrid' && T.autotune) {
@@ -463,7 +469,7 @@ export class DynoSim {
         this.corrSum = new Array(e.tables[this.tunedId].z.length).fill(0);
       }
       const starting = T.mode === 'idle' && T.idleStart;
-      this.harness = new EcuHarness(e, !starting, T.throttle);
+      this.harness = new EcuHarness(e, !starting, T.throttle, dyno.faults);
     }
     this.Je = cfg.masses.crankJ + cfg.masses.flywheelJ;
     this.Vd = makeGeometry(cfg.geometry).Vd * cfg.layout.cylinders.length;

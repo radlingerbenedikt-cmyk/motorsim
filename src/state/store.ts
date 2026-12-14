@@ -17,7 +17,18 @@ import type { StoredEcu, StoredRun } from '../storage/db';
 import { defaultEcuConfig, ecuEngineData, type EcuConfig, type TableId } from '../physics/ecu/config';
 import type { EcuTable } from '../physics/ecu/tables';
 
-export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'validation';
+export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'training' | 'validation';
+
+/** running training scenario (Phase 7) */
+export interface TrainingState {
+  scenarioId: string;
+  hintsUsed: number;
+  wrong: string[];
+  solved: boolean;
+  startedAt: number;
+  /** time of the correct diagnosis [ms] */
+  solvedAt?: number;
+}
 export type PowerUnit = 'kW' | 'PS' | 'hp';
 export type TorqueUnit = 'Nm' | 'lbft';
 
@@ -74,6 +85,10 @@ interface State {
   ecuSaved: StoredEcu[];
   /** last ECU snapshot of the running dyno test */
   ecuLive: EcuLive | null;
+  /* ---- training (Phase 7) ---- */
+  training: TrainingState | null;
+  /** id of the real-engine preset loaded (null: user engine) */
+  presetId: string | null;
   set: (p: Partial<State>) => void;
 }
 
@@ -112,5 +127,7 @@ export const useStore = create<State>((set) => ({
   ecuB: null,
   ecuSaved: [],
   ecuLive: null,
+  training: null,
+  presetId: null,
   set: (p) => set(p),
 }));

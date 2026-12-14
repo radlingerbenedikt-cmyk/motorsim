@@ -1,8 +1,8 @@
-# Validierungsbericht Phase 1–5 – Physik-Kern, Gasdynamik, Kurbel- und Ventiltrieb, Mehrzylinder, Prüfstand, ECU, Aufladung, Klopfen, Schäden
+# Validierungsbericht Phase 1–5 und 7 – Physik-Kern, Gasdynamik, Kurbel- und Ventiltrieb, Mehrzylinder, Prüfstand, ECU, Aufladung, Klopfen, Schäden, Serienmotoren
 
-Erstellt: 2026-12-14T11:42:41.195Z  
+Erstellt: 2026-12-14T15:02:41.359Z  
 Motor: Referenz-Einzylinder 0,5 l (Phase-1-Modell, 0D); Modell-R4 2,0 l Sauger (4V DOHC)  
-Ergebnis: **127 bestanden, 0 nicht bestanden** (Laufzeit 437.4 s)
+Ergebnis: **137 bestanden, 0 nicht bestanden** (Laufzeit 520.8 s)
 
 
 ## Erhaltung
@@ -256,3 +256,38 @@ Ergebnis: **127 bestanden, 0 nicht bestanden** (Laufzeit 437.4 s)
 | Öldruck 150 °C / 100 °C | 0.367 | - | 0.300 … 0.800 | Vogel-Viskosität: dünneres Heißöl → weniger Druck | ✅ |
 | Öldruck kalt (20 °C, 6000 1/min) = Überdruckventil | 1.000 | - | 0.999 … 1.001 | Überdruckventil begrenzt | ✅ |
 | Turbo-Überdrehzahl 112 %: Verdichterrad geborsten | 1.000 | - | 1.000 … 1.000 | Berstdrehzahl ≈ 110 % der zulässigen Drehzahl | ✅ |
+
+## Preset Honda K20A2
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Nennleistung: Abweichung Simulation/Hersteller (Sim 147.0 kW @ 8000 · Hersteller 147 kW @ 7400 1/min) | -0.026 | % | -8.000 … 8.000 | Honda Pressemappe Civic Type R (EP3), EU-Ausführung (EWG80/1269) | ✅ |
+| Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 194 Nm @ 4000 · Hersteller 196 Nm @ 5900 1/min) | -0.768 | % | -8.000 … 8.000 | Honda Pressemappe Civic Type R (EP3), EU-Ausführung (EWG80/1269) | ✅ |
+
+## Preset Mazda B6ZE
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Nennleistung: Abweichung Simulation/Hersteller (Sim 88.2 kW @ 7000 · Hersteller 85 kW @ 6500 1/min) | 3.783 | % | -8.000 … 8.000 | Mazda Pressedaten MX-5 (NA) 1.6, 115 PS (DIN 70020) | ✅ |
+| Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 143 Nm @ 4500 · Hersteller 136 Nm @ 5500 1/min) | 5.070 | % | -8.000 … 8.000 | Mazda Pressedaten MX-5 (NA) 1.6, 115 PS (DIN 70020) | ✅ |
+
+## Preset BMW S54B32
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Nennleistung: Abweichung Simulation/Hersteller (Sim 233.0 kW @ 7900 · Hersteller 252 kW @ 7900 1/min) | -7.538 | % | -8.000 … 8.000 | BMW Pressemappe M3 (E46), 343 PS (EWG80/1269) | ✅ |
+| Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 340 Nm @ 6000 · Hersteller 365 Nm @ 4900 1/min) | -6.865 | % | -8.000 … 8.000 | BMW Pressemappe M3 (E46), 343 PS (EWG80/1269) | ✅ |
+
+## Preset GM LS3
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Nennleistung: Abweichung Simulation/Hersteller (Sim 305.9 kW @ 6500 · Hersteller 321 kW @ 5900 1/min) | -4.710 | % | -8.000 … 8.000 | GM Powertrain Datenblatt LS3 (436 hp SAE certified) (SAE J1349) | ✅ |
+| Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 566 Nm @ 4600 · Hersteller 575 Nm @ 4600 1/min) | -1.548 | % | -8.000 … 8.000 | GM Powertrain Datenblatt LS3 (436 hp SAE certified) (SAE J1349) | ✅ |
+
+## Preset VW EA113 2.0 TFSI
+
+| Prüfung | Wert | Einheit | Soll | Quelle | Ergebnis |
+|---|---|---|---|---|---|
+| Nennleistung: Abweichung Simulation/Hersteller (Sim 153.0 kW @ 6000 · Hersteller 147 kW @ 5100 1/min) | 4.055 | % | -8.000 … 8.000 | VW Pressemappe Golf V GTI, 200 PS (EWG80/1269) | ✅ |
+| Max. Drehmoment: Abweichung Simulation/Hersteller (Sim 273 Nm @ 4000 · Hersteller 280 Nm @ 1800–5000 1/min) | -2.328 | % | -8.000 … 8.000 | VW Pressemappe Golf V GTI, 200 PS (EWG80/1269) | ✅ |
