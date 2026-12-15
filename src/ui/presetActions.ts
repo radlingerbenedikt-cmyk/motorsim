@@ -1,8 +1,8 @@
 import { useStore } from '../state/store';
 import { presetById } from '../physics/presets/presets';
 import { presetOperatingPoint } from '../physics/validation/presets';
-import { defaultEngine, defaultOperatingPoint } from '../physics/engine/config';
-import { defaultEcuConfig, ecuEngineData } from '../physics/ecu/config';
+import { defaultEngine, defaultOperatingPoint, type EngineConfig } from '../physics/engine/config';
+import { defaultEcuConfig, ecuEngineData, type EcuConfig } from '../physics/ecu/config';
 import { defaultDynoConfig } from '../physics/dyno/dynoSim';
 import { scenarioById } from '../physics/training/scenarios';
 
@@ -73,5 +73,35 @@ export function startScenario(id: string) {
 
 export function endTraining() {
   const s = useStore.getState();
-  s.set({ training: null, cfg: defaultEngine(), dyno: { ...s.dyno, faults: null }, engineDamage: null });
+  s.set({ training: null, dyno: { ...s.dyno, faults: null } });
+  swapEngine(defaultEngine());
+}
+
+/**
+ * ECU for another engine: a base calibration generated for it when its engine data
+ * (displacement, cylinders, charging) differ, otherwise the current calibration with the
+ * rev limiter of the new engine.
+ */
+export function ecuForEngine(cfg: EngineConfig, ecu: EcuConfig): EcuConfig {
+  const d = ecuEngineData(cfg);
+  const e = ecu.engine;
+  const same = Math.abs(e.cylDisplacement - d.cylDisplacement) < 0.5 && e.nCyl === d.nCyl && !!e.boosted === !!d.boosted;
+  if (!same) return defaultEcuConfig(d);
+  const red = d.redline ?? ecu.limiter.soft;
+  return { ...ecu, limiter: { ...ecu.limiter, soft: red, hard: red + 300 } };
+}
+
+/** Puts another engine on the dyno; ECU and test speed range follow the engine. */
+export function swapEngine(cfg: EngineConfig) {
+  const s = useStore.getState();
+  const ecu = ecuForEngine(cfg, s.ecu);
+  const t = s.dyno.test;
+  const endRpm = Math.min(t.endRpm, ecu.limiter.soft - 100);
+  s.set({
+    cfg,
+    ecu,
+    presetId: null,
+    engineDamage: null,
+    dyno: endRpm === t.endRpm ? s.dyno : { ...s.dyno, test: { ...t, endRpm, startRpm: Math.min(t.startRpm, endRpm - 500) } },
+  });
 }

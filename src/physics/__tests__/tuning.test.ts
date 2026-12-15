@@ -79,3 +79,25 @@ describe('tuning course', () => {
     expect(S.installInjectors(cfg, 630).injection.injector.flowCcMin).toBe(630);
   });
 });
+
+describe('rev limiter follows the engine', () => {
+  it('base calibration takes the rev limit of the engine', async () => {
+    const { defaultEcuConfig, ecuEngineData } = await import('../ecu/config');
+    const { defaultEngine, engineRedline } = await import('../engine/config');
+    const { ENGINE_PRESETS } = await import('../presets/presets');
+    expect(engineRedline(defaultEngine())).toBe(7000);
+    for (const p of ENGINE_PRESETS) {
+      const ecu = defaultEcuConfig(ecuEngineData(p.build()));
+      expect(ecu.limiter.soft).toBe(p.redline);
+      expect(ecu.limiter.hard).toBeGreaterThan(ecu.limiter.soft);
+      // the preset's full-load curve lies below the limiter
+      expect(Math.max(...p.curveRpms)).toBeLessThan(ecu.limiter.soft);
+    }
+    const s54 = ENGINE_PRESETS.find((p) => p.id === 'bmw-s54')!;
+    expect(defaultEcuConfig(ecuEngineData(s54.build())).limiter.soft).toBeGreaterThan(8200);
+    // short-stroke engine without factory value revs higher than the long-stroke one
+    const short = defaultEngine();
+    short.geometry = { ...short.geometry, stroke: 0.07 };
+    expect(engineRedline(short)).toBeGreaterThan(8000);
+  });
+});

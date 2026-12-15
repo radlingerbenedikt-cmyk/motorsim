@@ -103,7 +103,7 @@ function NumList({ label, values, min, max, onChange }: { label: string; values:
 }
 
 function Setup() {
-  const { dyno, set, dynoRunning, busy, cfg } = useStore();
+  const { dyno, set, dynoRunning, busy, cfg, ecu } = useStore();
   const cfgBoosted = cfg.boost && cfg.boost.kind !== 'none';
   const upd = (path: string, v: unknown) => set({ dyno: setPath(dyno, path, v as number) });
   const field = (d: ParamDef) => <ParamField key={d.path} def={d} source={dyno} onChange={(v) => upd(d.path, v)} />;
@@ -161,6 +161,14 @@ function Setup() {
         })
           .map((d) => (d.path === 'test.throttle' && dyno.ecu.enabled ? { ...d, label: 'Fahrpedal', tip: 'Mit ECU gibt der Fahrhebel das Pedal vor; die ECU stellt daraus über die Pedalkennlinie (+ Leerlaufregelung) die Drosselklappe.' } : d))
           .map(field)}
+        {dyno.ecu.enabled && (T.mode === 'ramp' || T.mode === 'inertia') && T.endRpm > ecu.limiter.soft && (
+          <div className="my-1 rounded border border-amber-700/60 bg-amber-950/30 px-2 py-1 text-xs text-amber-200" data-testid="limiter-hint">
+            Enddrehzahl {T.endRpm} 1/min liegt über dem Drehzahlbegrenzer der ECU ({ecu.limiter.soft} / {ecu.limiter.hard} 1/min) – der Motor regelt vorher ab.{' '}
+            <button className="underline" onClick={() => set({ tab: 'ecu' })}>
+              Begrenzer in der ECU ändern
+            </button>
+          </div>
+        )}
         {T.mode === 'program' && (
           <ProgramEditor
             program={T.program ?? (JSON.parse(JSON.stringify(PROGRAM_PRESETS[0].program)) as ProgramInput)}

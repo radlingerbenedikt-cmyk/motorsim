@@ -3,7 +3,7 @@
  * tables. See standalone.ts for the functions that use them.
  */
 import type { RegulatorKind } from '../engine/injector';
-import type { EngineConfig } from '../engine/config';
+import { engineRedline, type EngineConfig } from '../engine/config';
 import { makeGeometry } from '../engine/geometry';
 import { buildFuel, FUELS } from '../thermo/fuels';
 import { CAL_IDLE_THROTTLE, CAL_IGN, CAL_MAP_AXIS, CAL_RPM_AXIS, CAL_VE, CAL_VE_ALPHAN, CAL_TPS_AXIS, CAL_SOURCE } from './defaultCalibration';
@@ -270,6 +270,8 @@ export interface EcuEngineData {
   afrStoich: number;
   fuelDensity: number;
   injectorFlow?: number;
+  /** rev limit of the engine [1/min] (start of the soft limiter) */
+  redline?: number;
 }
 
 /**
@@ -289,6 +291,7 @@ export function ecuEngineData(cfg: EngineConfig): EcuEngineData {
     injectorFlow: cfg.injection.injector.flowCcMin,
     boosted: !!cfg.boost && cfg.boost.kind !== 'none',
     boostActuator: cfg.boost?.turbo.turbine.vtg ? 'vtg' : 'wastegate',
+    redline: engineRedline(cfg),
   };
 }
 
@@ -526,13 +529,13 @@ export function defaultEcuConfig(engine?: EcuEngineData): EcuConfig {
     fuelMode: 'speedDensity',
     engine: { boosted: turbo, cylDisplacement: e.cylDisplacement, nCyl: e.nCyl, afrStoich: e.afrStoich, fuelDensity: e.fuelDensity },
     injector: { flowCcMin: e.injectorFlow ?? 250, refPressure: 300, fuelPressure: 300, regulator: 'manifold', pressureComp: true },
-    closedLoop: { enabled: true, cltMin: 60, rpmMin: 600, rpmMax: 7000, mapMax: 85, delay: 5, kp: 0.1, ki: 1.0, limit: 25, ltft: true, ltftRate: 0.2, ltftLimit: 20 },
+    closedLoop: { enabled: true, cltMin: 60, rpmMin: 600, rpmMax: e.redline ?? 7000, mapMax: 85, delay: 5, kp: 0.1, ki: 1.0, limit: 25, ltft: true, ltftRate: 0.2, ltftLimit: 20 },
     accel: { enabled: true, tpsDotMin: 20, decay: 0.25, decelPercent: 0, wallFilm: false },
     afterStartDecay: 15,
     cranking: { rpmMax: 400, spark: 5 },
     idle: { enabled: true, pedalMax: 1, kp: 0.1, ki: 0.25, kd: 0.8, iMin: -0.5, iMax: 2, minOpen: 70, sparkControl: true, sparkKp: 3, sparkMin: -10, sparkMax: 10, window: 600 },
     overrun: { enabled: true, rpmCut: 1600, rpmResume: 1200, delay: 0.5, cltMin: 40 },
-    limiter: { mode: 'spark', soft: 7000, hard: 7300, softRetard: 5 },
+    limiter: { mode: 'spark', soft: e.redline ?? 7000, hard: (e.redline ?? 7000) + 300, softRetard: 5 },
     launch: { enabled: false, rpm: 4000, retard: 10, maxSpeed: 5, mode: 'spark' },
     flatShift: { enabled: false, tpsMin: 80, retard: 10, mode: 'spark' },
     fan: { on: 98, off: 92 },

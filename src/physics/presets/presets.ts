@@ -51,6 +51,8 @@ export interface EnginePreset {
   sparkTable: [number, number][];
   /** speeds of the full-load validation curve [1/min] */
   curveRpms: number[];
+  /** factory rev limit (start of the limiter) [1/min] */
+  redline: number;
   /** what is estimated rather than published */
   estimated: string[];
 }
@@ -320,6 +322,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     reference: { powerKW: 147, powerRpm: 7400, torqueNm: 196, torqueRpm: 5900, standard: 'EWG80/1269', source: 'Honda Pressemappe Civic Type R (EP3), EU-Ausführung' },
     fullLoad: (rpm) => ({ lambda: 0.9, vva: vva(rpm < 5800 ? 30 : 20) }),
     sparkTable: [[2500, 20], [4000, 18], [5000, 23], [5900, 26], [6500, 26], [7400, 26], [8000, 25]],
+    // Abregeldrehzahl ≈ 8200 1/min (rote Linie 8000)
+    redline: 8200,
     curveRpms: [2500, 4000, 5000, 5900, 6500, 7400, 8000],
     estimated: ['Nockendaten (Öffnungsdauer, Hub, Spreizung)', 'Saugrohr-/Krümmerlängen', 'Kanaldurchfluss (Standard-C_f-Tabelle)'],
   },
@@ -333,6 +337,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     reference: { powerKW: 85, powerRpm: 6500, torqueNm: 136, torqueRpm: 5500, standard: 'DIN 70020', source: 'Mazda Pressedaten MX-5 (NA) 1.6, 115 PS' },
     fullLoad: () => ({ lambda: 0.9, vva: vva(0) }),
     sparkTable: [[2500, 24], [3500, 25], [4500, 25], [5500, 28], [6500, 30], [7000, 32]],
+    // rote Linie 7000, Begrenzer ≈ 7200
+    redline: 7200,
     curveRpms: [2500, 3500, 4500, 5500, 6500, 7000],
     estimated: ['Ventildurchmesser', 'Nockendaten', 'Saugrohr-/Krümmerlängen'],
   },
@@ -346,6 +352,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     reference: { powerKW: 252, powerRpm: 7900, torqueNm: 365, torqueRpm: 4900, standard: 'EWG80/1269', source: 'BMW Pressemappe M3 (E46), 343 PS' },
     fullLoad: (rpm) => ({ lambda: 0.88, vva: vva(interp([[5500, 30], [7000, 10]], rpm), interp([[5500, 10], [7000, 0]], rpm)) }),
     sparkTable: [[3000, 16], [4000, 20], [4900, 19], [6000, 21], [7000, 23], [7900, 24], [8200, 24]],
+    // Begrenzer ≈ 8000–8300 1/min
+    redline: 8300,
     curveRpms: [3000, 4000, 4900, 6000, 7000, 7900, 8200],
     estimated: ['Nockendaten', 'VANOS-Kennfeld bei Volllast', 'Saugrohr-/Krümmerlängen', 'Einzeldrosseln als eine Ersatzdrosselklappe'],
   },
@@ -359,6 +367,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     reference: { powerKW: 321, powerRpm: 5900, torqueNm: 575, torqueRpm: 4600, standard: 'SAE J1349', source: 'GM Powertrain Datenblatt LS3 (436 hp SAE certified)' },
     fullLoad: () => ({ lambda: 0.88, vva: vva(0) }),
     sparkTable: [[2500, 18], [3500, 21], [4600, 23], [5300, 25], [5900, 26], [6500, 28]],
+    // Begrenzer 6600 1/min
+    redline: 6600,
     curveRpms: [2500, 3500, 4600, 5300, 5900, 6500],
     estimated: ['Nockendaten @ 1 mm aus den Werten @ 0,050"', 'Saugrohr-/Krümmerlängen', 'Ventilmassen und Federn'],
   },
@@ -372,6 +382,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     reference: { powerKW: 147, powerRpm: 5100, torqueNm: 280, torqueRpm: [1800, 5000], standard: 'EWG80/1269', source: 'VW Pressemappe Golf V GTI, 200 PS' },
     fullLoad: (rpm) => ({ lambda: rpm > 4500 ? 0.85 : 0.95, vva: vva(rpm < 4000 ? 30 : 15), boostTarget: interp([[1800, 0.55e5], [4000, 0.5e5], [5000, 0.42e5], [6000, 0.38e5]], rpm) }),
     sparkTable: [[2000, 4], [3000, 13], [4000, 19], [5000, 19], [5500, 19], [6000, 19]],
+    // Begrenzer ≈ 6800 1/min
+    redline: 6800,
     curveRpms: [2000, 3000, 4000, 5000, 5500, 6000],
     estimated: ['Turbolader (Standard-Kennfeld „mittel“)', 'Ladedruck-Sollwerte', 'Nockendaten', 'Saugrohr-/Krümmerlängen'],
   },
@@ -388,10 +400,25 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     fullLoad: (rpm) => ({ lambda: interp([[2600, 1.25], [3200, 1.33], [4200, 1.45], [4800, 1.55]], rpm), vva: vva(0) }),
     // start of injection for best torque (search as for the knock-limited MBT of the SI engines)
     sparkTable: [[1800, 7], [2400, 9], [3200, 11], [4200, 13], [4800, 14]],
+    // Abregeldrehzahl ≈ 5000 1/min
+    redline: 5000,
     curveRpms: [1800, 2400, 3200, 4200, 4800],
     estimated: ['Volllast-Einspritzmenge (λ über Drehzahl)', 'Spritzbeginn', 'Nockendaten', 'Kanaldurchfluss'],
   },
 ];
+
+// the built engine carries its factory rev limit (the ECU base calibration takes it over)
+for (const p of ENGINE_PRESETS) {
+  const build = p.build;
+  p.build = () => {
+    const cfg: EngineConfig = { ...build(), redlineRpm: p.redline };
+    // injectors sized like the factory: rated power at ≈ 80 % duty (bsfc ≈ 0.32 kg/kWh at full load)
+    const perCyl = p.reference.powerKW / cfg.layout.cylinders.length;
+    const flow = Math.round((((perCyl * 0.32 * 1000) / 60 / 0.745) / 0.8) / 10) * 10;
+    cfg.injection = { ...cfg.injection, injector: { ...cfg.injection.injector, flowCcMin: Math.max(flow, cfg.injection.injector.flowCcMin) } };
+    return cfg;
+  };
+}
 
 export function presetById(id: string): EnginePreset | undefined {
   return ENGINE_PRESETS.find((p) => p.id === id);

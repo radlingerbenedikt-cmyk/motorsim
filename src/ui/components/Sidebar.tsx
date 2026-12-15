@@ -7,12 +7,11 @@ import { FUELS, buildFuel } from '../../physics/thermo/fuels';
 import { makeGeometry, meanPistonSpeed } from '../../physics/engine/geometry';
 import { makeCam, valveTiming } from '../../physics/engine/cam';
 import { defaultEngine, normalizeConfig, referenceSingleCylinder, turboEngine, type EngineConfig } from '../../physics/engine/config';
-import { defaultEcuConfig, ecuEngineData } from '../../physics/ecu/config';
 import { Tip } from './Tip';
 import { download } from '../exportUtils';
 import { engineDb, type StoredEngine } from '../../storage/db';
 import { ENGINE_PRESETS, presetById } from '../../physics/presets/presets';
-import { loadPreset } from '../presetActions';
+import { loadPreset, swapEngine } from '../presetActions';
 
 function Group({ g, open: initial, children }: { g: ParamGroup | { title: string }; open?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(initial ?? false);
@@ -160,14 +159,13 @@ export function Sidebar() {
             <button className="btn" onClick={refreshSaved}>Liste laden</button>
             <button className="btn" onClick={() => download(`${cfg.name}.json`, JSON.stringify({ format: 'motorsim-engine', version: 2, cfg }, null, 2), 'application/json')}>JSON-Export</button>
             <button className="btn" onClick={() => fileRef.current?.click()}>JSON-Import</button>
-            <button className="btn" onClick={() => set({ cfg: defaultEngine(), presetId: null })}>Standard R4</button>
-            <button className="btn" onClick={() => set({ cfg: referenceSingleCylinder(), presetId: null })}>Referenz-Einzylinder</button>
+            <button className="btn" onClick={() => swapEngine(defaultEngine())}>Standard R4</button>
+            <button className="btn" onClick={() => swapEngine(referenceSingleCylinder())}>Referenz-Einzylinder</button>
             <button
               className="btn"
               title="Turbo-Vierzylinder (ε = 9,6, Log-Krümmer, Abgasturbolader mit Wastegate, Ladeluftkühler) mit passender Turbo-Basiskalibrierung der ECU"
               onClick={() => {
-                const c = turboEngine();
-                set({ cfg: c, ecu: defaultEcuConfig(ecuEngineData(c)), engineDamage: null, presetId: null });
+                swapEngine(turboEngine());
               }}
             >
               Turbo R4
@@ -184,7 +182,7 @@ export function Sidebar() {
               try {
                 const j = JSON.parse(await f.text());
                 if (j.format !== 'motorsim-engine' || !j.cfg?.geometry) throw new Error('Keine Motor-Datei');
-                set({ cfg: normalizeConfig(j.cfg) });
+                swapEngine(normalizeConfig(j.cfg));
               } catch (err) {
                 set({ error: `Import fehlgeschlagen: ${(err as Error).message}` });
               }
@@ -192,7 +190,7 @@ export function Sidebar() {
           />
           {saved.map((s) => (
             <div key={s.name} className="flex items-center justify-between">
-              <button className="text-left text-amber-200 hover:underline" onClick={() => set({ cfg: normalizeConfig(s.cfg) })}>
+              <button className="text-left text-amber-200 hover:underline" onClick={() => swapEngine(normalizeConfig(s.cfg))}>
                 {s.name}
               </button>
               <button className="text-slate-500 hover:text-red-400" onClick={() => engineDb.remove(s.name).then(refreshSaved)}>

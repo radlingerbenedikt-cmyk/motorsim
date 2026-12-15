@@ -167,6 +167,8 @@ export interface EngineConfig {
   boost: BoostInput;
   /** component limits for the damage model (Phase 5) */
   limits: EngineLimits;
+  /** factory rev limit [1/min]; unset: derived from the stroke (mean piston speed 20 m/s) */
+  redlineRpm?: number;
   name: string;
   layout: LayoutInput;
   geometry: GeometryInput;
@@ -503,4 +505,14 @@ export function normalizeConfig(c: unknown): EngineConfig {
     if (ex?.manifoldVolume) cfg.exhaust.collectorVolume = ex.manifoldVolume;
   }
   return cfg;
+}
+
+/**
+ * Rev limit of the engine [1/min]: the factory value if known, otherwise the speed of
+ * 20 m/s mean piston speed (typical for production engines), rounded to 100 1/min.
+ */
+export function engineRedline(cfg: EngineConfig): number {
+  if (cfg.redlineRpm && cfg.redlineRpm > 0) return cfg.redlineRpm;
+  const n = (20 * 60) / (2 * cfg.geometry.stroke);
+  return Math.min(Math.max(Math.round(n / 100) * 100, 3000), 9500);
 }
