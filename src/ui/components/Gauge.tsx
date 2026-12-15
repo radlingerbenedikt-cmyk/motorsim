@@ -46,7 +46,7 @@ export function Gauge({ label, unit, value, min, max, red, cold, step, scaleDiv 
   const [nx, ny] = polar(c, c, R - 14, ang(valid ? value : min));
   return (
     <div className="flex flex-col items-center">
-      <svg width={size} height={size * 0.9} viewBox={`0 0 ${size} ${size * 0.9}`}>
+      <svg width="100%" viewBox={`0 0 ${size} ${size * 0.9}`} style={{ maxWidth: size }}>
         <path d={arc(c, c, R, A0, A0 + SWEEP)} stroke="#334155" strokeWidth={6} fill="none" />
         {red !== undefined && red < max && <path d={arc(c, c, R, ang(red), A0 + SWEEP)} stroke="#dc2626" strokeWidth={6} fill="none" />}
         {cold !== undefined && cold > min && <path d={arc(c, c, R, A0, ang(cold))} stroke="#2563eb" strokeWidth={6} fill="none" />}

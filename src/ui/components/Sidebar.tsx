@@ -117,7 +117,7 @@ export function Sidebar() {
   const updateOp = (path: string, v: number) => set({ op: setPath(op, path, v) });
 
   return (
-    <aside className="h-full w-[340px] shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/60">
+    <aside className="h-full w-[340px] max-w-full shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/60">
       <PresetPicker />
       <Group g={OPERATING_GROUP} open>
         {OPERATING_GROUP.params.map((p) => (

@@ -283,29 +283,31 @@ function Setup() {
       <Group title="Kühlung (Kühlmittel / Öl)">{THERMAL_PARAMS.filter((d) => !(chassis && d.path === 'thermal.coolantSetpoint')).map(field)}</Group>
       <Group title="Zündkennlinie (Volllast)">
         <div className="text-[11px] text-slate-400">Zündwinkel [°v.OT] über Drehzahl. Steuert die Zündung im idealen Prüfstandsbetrieb (ohne ECU). Mit ECU gilt das Zündkennfeld der ECU.</div>
-        <table className="mt-1 w-full text-[11px]">
-          <tbody>
-            <tr>
-              {dyno.spark.rpm.map((r) => (
-                <td key={r} className="text-center text-slate-400">
-                  {r}
-                </td>
-              ))}
-            </tr>
-            <tr>
-              {dyno.spark.advance.map((a, i) => (
-                <td key={i}>
-                  <input
-                    type="number"
-                    className="w-full rounded border border-slate-600 bg-slate-800 px-0.5 text-right font-mono"
-                    value={a}
-                    onChange={(e) => upd('spark.advance', dyno.spark.advance.map((x, k) => (k === i ? Number(e.target.value) : x)))}
-                  />
-                </td>
-              ))}
-            </tr>
-          </tbody>
-        </table>
+        <div className="overflow-x-auto [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+          <table className="mt-1 w-full text-[11px]">
+            <tbody>
+              <tr>
+                {dyno.spark.rpm.map((r) => (
+                  <td key={r} className="text-center text-slate-400">
+                    {r}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                {dyno.spark.advance.map((a, i) => (
+                  <td key={i}>
+                    <input
+                      type="number"
+                      className="w-full rounded border border-slate-600 bg-slate-800 px-0.5 text-right font-mono"
+                      value={a}
+                      onChange={(e) => upd('spark.advance', dyno.spark.advance.map((x, k) => (k === i ? Number(e.target.value) : x)))}
+                    />
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <button className="btn mt-1 w-full" disabled={busy} onClick={() => mbtSparkTable()}>
           MBT-Kennlinie für aktuellen Motor ermitteln
         </button>
@@ -630,67 +632,69 @@ function ResultTable({ r }: { r: DynoRunResult }) {
   const Pw = peaks(r.points, 'wheelPower');
   const atP = r.points.find((x) => x.rpm === P.rpm);
   return (
-    <table className="w-full text-xs">
-      <tbody className="font-mono">
-        <tr>
-          <td className="text-slate-400">Korrektur {STANDARD_NAMES[standard]}</td>
-          <td className={cf.valid ? '' : 'text-rose-300'}>
-            CF = {cf.cf.toFixed(4)} {cf.note && `(${cf.note})`}
-          </td>
-        </tr>
-        <tr>
-          <td className="text-slate-400">{chassis ? 'Motorleistung (Rad + Schlepp), korr.' : 'Max. Leistung korr.'}</td>
-          <td>
-            <b className="text-amber-300">{fmt(P.value * cf.cf * pu.f)}</b> {pu.label} bei {fmt(P.rpm, 0)} 1/min (unkorr. {fmt(P.value * pu.f)})
-          </td>
-        </tr>
-        <tr>
-          <td className="text-slate-400">Max. Drehmoment korr.</td>
-          <td>
-            <b className="text-amber-300">{fmt(T.value * cf.cf * tu.f)}</b> {tu.label} bei {fmt(T.rpm, 0)} 1/min (unkorr. {fmt(T.value * tu.f)})
-          </td>
-        </tr>
-        {chassis && (
+    <div className="overflow-x-auto [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+      <table className="w-full text-xs">
+        <tbody className="font-mono">
           <tr>
-            <td className="text-slate-400">Radleistung max. / Schleppleistung dort</td>
-            <td>
-              {fmt(Pw.value * pu.f)} {pu.label} bei {fmt(Pw.rpm, 0)} 1/min / {fmt((atP?.lossPower ?? NaN) * pu.f)} {pu.label}
-              {!r.coast && <span className="text-rose-300"> – kein Auslauf gemessen</span>}
+            <td className="text-slate-400">Korrektur {STANDARD_NAMES[standard]}</td>
+            <td className={cf.valid ? '' : 'text-rose-300'}>
+              CF = {cf.cf.toFixed(4)} {cf.note && `(${cf.note})`}
             </td>
           </tr>
-        )}
-        <tr>
-          <td className="text-slate-400">
-            Simulation: Motor ohne Trägheit
-            <Tip text="Die Simulation kennt das effektive Moment, das der Motor im jeweiligen Arbeitsspiel an der Kurbelwelle erzeugt – bevor ein Teil davon die eigene Schwungmasse beschleunigt. Abweichungen der Messung zeigen Trägheit, Schlupf, Getriebeverluste und Messprinzip." />
-          </td>
-          <td>
-            {fmt(Pt.value * pu.f)} {pu.label} bei {fmt(Pt.rpm, 0)} · {fmt(Tt.value * tu.f)} {tu.label} bei {fmt(Tt.rpm, 0)} (unkorr.) → Messung {fmt(((P.value - Pt.value) / Pt.value) * 100)} %
-          </td>
-        </tr>
-        <tr>
-          <td className="text-slate-400">Umgebung</td>
-          <td>
-            {fmt(r.ambient.p / 100, 1)} hPa · {fmt(r.ambient.T - 273.15, 1)} °C · {fmt(r.ambient.rh * 100, 0)} % rF · p_trocken {fmt(cf.pDry / 100, 1)} hPa
-          </td>
-        </tr>
-        <tr>
-          <td className="text-slate-400">Lauf</td>
-          <td>
-            {MODE_NAMES[r.mode]}
-            {chassis && `, ${r.gear}. Gang`} · {fmt(r.simSeconds, 1)} s Prüfstandszeit · Rechenzeit {fmt(r.wallSeconds, 0)} s
-            {chassis && ` · Energiebilanz ${fmt(r.energyClosure * 100, 2)} %`}
-            {r.aborted && <span className="text-rose-300"> · Abbruch: {r.message}</span>}
-          </td>
-        </tr>
-        {(r.warnings ?? []).map((w) => (
-          <tr key={w}>
-            <td className="text-amber-400">Hinweis</td>
-            <td className="text-amber-200">{w}</td>
+          <tr>
+            <td className="text-slate-400">{chassis ? 'Motorleistung (Rad + Schlepp), korr.' : 'Max. Leistung korr.'}</td>
+            <td>
+              <b className="text-amber-300">{fmt(P.value * cf.cf * pu.f)}</b> {pu.label} bei {fmt(P.rpm, 0)} 1/min (unkorr. {fmt(P.value * pu.f)})
+            </td>
           </tr>
-        ))}
-      </tbody>
-    </table>
+          <tr>
+            <td className="text-slate-400">Max. Drehmoment korr.</td>
+            <td>
+              <b className="text-amber-300">{fmt(T.value * cf.cf * tu.f)}</b> {tu.label} bei {fmt(T.rpm, 0)} 1/min (unkorr. {fmt(T.value * tu.f)})
+            </td>
+          </tr>
+          {chassis && (
+            <tr>
+              <td className="text-slate-400">Radleistung max. / Schleppleistung dort</td>
+              <td>
+                {fmt(Pw.value * pu.f)} {pu.label} bei {fmt(Pw.rpm, 0)} 1/min / {fmt((atP?.lossPower ?? NaN) * pu.f)} {pu.label}
+                {!r.coast && <span className="text-rose-300"> – kein Auslauf gemessen</span>}
+              </td>
+            </tr>
+          )}
+          <tr>
+            <td className="text-slate-400">
+              Simulation: Motor ohne Trägheit
+              <Tip text="Die Simulation kennt das effektive Moment, das der Motor im jeweiligen Arbeitsspiel an der Kurbelwelle erzeugt – bevor ein Teil davon die eigene Schwungmasse beschleunigt. Abweichungen der Messung zeigen Trägheit, Schlupf, Getriebeverluste und Messprinzip." />
+            </td>
+            <td>
+              {fmt(Pt.value * pu.f)} {pu.label} bei {fmt(Pt.rpm, 0)} · {fmt(Tt.value * tu.f)} {tu.label} bei {fmt(Tt.rpm, 0)} (unkorr.) → Messung {fmt(((P.value - Pt.value) / Pt.value) * 100)} %
+            </td>
+          </tr>
+          <tr>
+            <td className="text-slate-400">Umgebung</td>
+            <td>
+              {fmt(r.ambient.p / 100, 1)} hPa · {fmt(r.ambient.T - 273.15, 1)} °C · {fmt(r.ambient.rh * 100, 0)} % rF · p_trocken {fmt(cf.pDry / 100, 1)} hPa
+            </td>
+          </tr>
+          <tr>
+            <td className="text-slate-400">Lauf</td>
+            <td>
+              {MODE_NAMES[r.mode]}
+              {chassis && `, ${r.gear}. Gang`} · {fmt(r.simSeconds, 1)} s Prüfstandszeit · Rechenzeit {fmt(r.wallSeconds, 0)} s
+              {chassis && ` · Energiebilanz ${fmt(r.energyClosure * 100, 2)} %`}
+              {r.aborted && <span className="text-rose-300"> · Abbruch: {r.message}</span>}
+            </td>
+          </tr>
+          {(r.warnings ?? []).map((w) => (
+            <tr key={w}>
+              <td className="text-amber-400">Hinweis</td>
+              <td className="text-amber-200">{w}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

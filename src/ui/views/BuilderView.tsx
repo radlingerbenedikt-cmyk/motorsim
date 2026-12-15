@@ -128,37 +128,39 @@ export function BuilderView() {
           ))}
           °
         </div>
-        <table className="w-full text-xs">
-          <thead className="text-slate-400">
-            <tr>
-              <th className="text-left">Zyl.</th>
-              <th>Bank</th>
-              <th>
-                Kröpfung [°]
-                <Tip text="Winkel des Hubzapfens relativ zu Zylinder 1 (in Drehrichtung). Aus der Kröpfung und dem Bankwinkel folgt der Zünd-OT jedes Zylinders." />
-              </th>
-              <th>Zünd-OT [°KW]</th>
-            </tr>
-          </thead>
-          <tbody>
-            {L.cylinders.map((c, i) => (
-              <tr key={i} className="font-mono">
-                <td>{i + 1}</td>
-                <td className="text-center">{c.bank + 1}</td>
-                <td className="text-center">
-                  <input
-                    type="number"
-                    step={15}
-                    className="w-20 rounded border border-slate-600 bg-slate-800 px-1 text-right"
-                    value={c.throw}
-                    onChange={(e) => setCfg({ ...cfg, layout: { ...L, cylinders: L.cylinders.map((x, k) => (k === i ? { ...x, throw: Number(e.target.value) } : x)) } })}
-                  />
-                </td>
-                <td className="text-center">{fmt(firing.fireAngles[i], 1)}</td>
+        <div className="overflow-x-auto [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+          <table className="w-full text-xs">
+            <thead className="text-slate-400">
+              <tr>
+                <th className="text-left">Zyl.</th>
+                <th>Bank</th>
+                <th>
+                  Kröpfung [°]
+                  <Tip text="Winkel des Hubzapfens relativ zu Zylinder 1 (in Drehrichtung). Aus der Kröpfung und dem Bankwinkel folgt der Zünd-OT jedes Zylinders." />
+                </th>
+                <th>Zünd-OT [°KW]</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {L.cylinders.map((c, i) => (
+                <tr key={i} className="font-mono">
+                  <td>{i + 1}</td>
+                  <td className="text-center">{c.bank + 1}</td>
+                  <td className="text-center">
+                    <input
+                      type="number"
+                      step={15}
+                      className="w-20 rounded border border-slate-600 bg-slate-800 px-1 text-right"
+                      value={c.throw}
+                      onChange={(e) => setCfg({ ...cfg, layout: { ...L, cylinders: L.cylinders.map((x, k) => (k === i ? { ...x, throw: Number(e.target.value) } : x)) } })}
+                    />
+                  </td>
+                  <td className="text-center">{fmt(firing.fireAngles[i], 1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         <div className={`text-xs ${firing.valid ? 'text-emerald-300' : 'text-rose-300'}`}>
           {firing.valid ? `Zündabstände: ${firing.intervals.map((x) => fmt(x, 0)).join(' · ')} °KW` : firing.message}
           {firing.valid && firing.intervals.some((x) => Math.abs(x - 720 / n) > 0.5) && ' – ungleichmäßig (Drehungleichförmigkeit, Vibrationen)'}
@@ -180,20 +182,22 @@ export function BuilderView() {
               max {fmt(polar.max)} N
             </text>
           </svg>
-          <table className="text-xs">
-            <tbody className="font-mono">
-              <tr><td className="pr-3 text-slate-400">Kraft 1. Ordnung</td><td>{fmt(balance.force1)} N</td></tr>
-              <tr><td className="pr-3 text-slate-400">Kraft 2. Ordnung</td><td>{fmt(balance.force2)} N</td></tr>
-              <tr><td className="pr-3 text-slate-400">Moment 1. Ordnung</td><td>{fmt(balance.moment1)} Nm</td></tr>
-              <tr><td className="pr-3 text-slate-400">Moment 2. Ordnung</td><td>{fmt(balance.moment2)} Nm</td></tr>
-              {result && result.nCyl === n && (
-                <>
-                  <tr><td className="pr-3 text-slate-400">Ungleichförmigkeit δ</td><td>{fmt(result.irregularity, 4)}</td></tr>
-                  <tr><td className="pr-3 text-slate-400">Momentenschwankung</td><td>{fmt(result.torquePeakToPeak)} Nm (Spitze-Spitze)</td></tr>
-                </>
-              )}
-            </tbody>
-          </table>
+          <div className="overflow-x-auto [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+            <table className="text-xs">
+              <tbody className="font-mono">
+                <tr><td className="pr-3 text-slate-400">Kraft 1. Ordnung</td><td>{fmt(balance.force1)} N</td></tr>
+                <tr><td className="pr-3 text-slate-400">Kraft 2. Ordnung</td><td>{fmt(balance.force2)} N</td></tr>
+                <tr><td className="pr-3 text-slate-400">Moment 1. Ordnung</td><td>{fmt(balance.moment1)} Nm</td></tr>
+                <tr><td className="pr-3 text-slate-400">Moment 2. Ordnung</td><td>{fmt(balance.moment2)} Nm</td></tr>
+                {result && result.nCyl === n && (
+                  <>
+                    <tr><td className="pr-3 text-slate-400">Ungleichförmigkeit δ</td><td>{fmt(result.irregularity, 4)}</td></tr>
+                    <tr><td className="pr-3 text-slate-400">Momentenschwankung</td><td>{fmt(result.torquePeakToPeak)} Nm (Spitze-Spitze)</td></tr>
+                  </>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
         <div className="text-[11px] text-slate-400">Polardiagramm: resultierende freie Massenkraft über eine Umdrehung (Kraftrichtung im Motorquerschnitt).</div>
       </div>
@@ -258,15 +262,17 @@ Zylinder ─ ${n}× Krümmerrohr ${fmt(cfg.exhaust.primary.length * 1000)} × Ø
           </div>
         )}
         {valves.ok ? (
-          <table className="mt-1 w-full text-xs">
-            <tbody className="font-mono">
-              <tr><td className="text-slate-400">Steuerzeiten @1 mm (wirksam)</td><td>ES {fmt(valves.t1.ivo)}°v.OT / {fmt(valves.t1.ivc)}°n.UT · AS {fmt(valves.t1.evo)}°v.UT / {fmt(valves.t1.evc)}°n.OT · Ü {fmt(valves.t1.overlap)}°</td></tr>
-              <tr><td className="text-slate-400">Grenzdrehzahl Flattern (E / A)</td><td className={valves.di.floatRpm < op.rpm || valves.de.floatRpm < op.rpm ? 'text-rose-300' : ''}>{fmt(valves.di.floatRpm)} / {fmt(valves.de.floatRpm)} 1/min</td></tr>
-              <tr><td className="text-slate-400">Abheben / Springen bei {op.rpm}</td><td>{fmt(valves.di.maxSeparation * 1000, 2)} / {fmt(valves.di.maxBounce * 1000, 2)} mm (Einlass)</td></tr>
-              <tr><td className="text-slate-400">Min. Freigang Ventil–Kolben</td><td className={Math.min(valves.clI.min, valves.clE.min) < 0.001 ? 'text-rose-300' : ''}>E {fmt(valves.clI.min * 1000, 2)} mm @ {fmt(valves.clI.theta)}° · A {fmt(valves.clE.min * 1000, 2)} mm @ {fmt(valves.clE.theta)}°</td></tr>
-              <tr><td className="text-slate-400">Federkraft bei Maximalhub</td><td>E {fmt(valves.di.springForceMax)} N · A {fmt(valves.de.springForceMax)} N</td></tr>
-            </tbody>
-          </table>
+          <div className="overflow-x-auto [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+            <table className="mt-1 w-full text-xs">
+              <tbody className="font-mono">
+                <tr><td className="text-slate-400">Steuerzeiten @1 mm (wirksam)</td><td>ES {fmt(valves.t1.ivo)}°v.OT / {fmt(valves.t1.ivc)}°n.UT · AS {fmt(valves.t1.evo)}°v.UT / {fmt(valves.t1.evc)}°n.OT · Ü {fmt(valves.t1.overlap)}°</td></tr>
+                <tr><td className="text-slate-400">Grenzdrehzahl Flattern (E / A)</td><td className={valves.di.floatRpm < op.rpm || valves.de.floatRpm < op.rpm ? 'text-rose-300' : ''}>{fmt(valves.di.floatRpm)} / {fmt(valves.de.floatRpm)} 1/min</td></tr>
+                <tr><td className="text-slate-400">Abheben / Springen bei {op.rpm}</td><td>{fmt(valves.di.maxSeparation * 1000, 2)} / {fmt(valves.di.maxBounce * 1000, 2)} mm (Einlass)</td></tr>
+                <tr><td className="text-slate-400">Min. Freigang Ventil–Kolben</td><td className={Math.min(valves.clI.min, valves.clE.min) < 0.001 ? 'text-rose-300' : ''}>E {fmt(valves.clI.min * 1000, 2)} mm @ {fmt(valves.clI.theta)}° · A {fmt(valves.clE.min * 1000, 2)} mm @ {fmt(valves.clE.theta)}°</td></tr>
+                <tr><td className="text-slate-400">Federkraft bei Maximalhub</td><td>E {fmt(valves.di.springForceMax)} N · A {fmt(valves.de.springForceMax)} N</td></tr>
+              </tbody>
+            </table>
+          </div>
         ) : (
           <div className="text-xs text-rose-300">{valves.err}</div>
         )}

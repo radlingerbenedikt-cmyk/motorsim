@@ -82,9 +82,9 @@ export function EcuView() {
   const ltftUsed = ecu.tables.ltft.z.some((v) => Math.abs(v) > 0.05);
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex min-h-0 flex-col md:h-full md:flex-row">
       {/* table list */}
-      <aside className="w-52 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/50 p-2 text-sm">
+      <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-slate-800 bg-slate-900/50 p-2 text-sm md:max-h-none md:w-52 md:border-b-0 md:border-r">
         <label className="mb-2 block text-xs text-slate-400">
           Lastererfassung
           <select
@@ -119,7 +119,7 @@ export function EcuView() {
       </aside>
 
       {/* editor */}
-      <section className="min-w-0 flex-1 overflow-y-auto p-4">
+      <section className="min-w-0 flex-1 overflow-y-auto p-2 md:p-4">
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
           <span className="text-sm font-semibold text-slate-100">{ecu.name}</span>
           <Bt onClick={undoTable} disabled={!ecuUndo.length} title="Rückgängig (Strg+Z)">
@@ -235,7 +235,7 @@ export function EcuView() {
       </section>
 
       {/* live + settings */}
-      <aside className="w-80 shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/50 p-3 text-xs">
+      <aside className="shrink-0 overflow-y-auto border-t border-slate-800 md:w-80 md:border-l md:border-t-0 bg-slate-900/50 p-3 text-xs">
         <LivePanel />
         <EcuSettings ecu={ecu} />
       </aside>

@@ -46,40 +46,42 @@ function Kpis({ r, reference: ref }: { r: EngineResult; reference: EngineResult 
 function CylinderTable({ r }: { r: EngineResult }) {
   const f = (v: number, d: number) => (Number.isFinite(v) ? v.toFixed(d) : '–');
   return (
-    <div className="panel overflow-x-auto">
+    <div className="panel overflow-x-auto [&_td]:whitespace-nowrap [&_td]:pr-3 [&_th]:whitespace-nowrap [&_th]:pr-3">
       <div className="mb-1 text-sm font-semibold text-amber-300">Zylinderindividuelle Werte</div>
-      <table className="w-full text-xs">
-        <thead className="text-slate-400">
-          <tr className="text-right">
-            <th className="text-left">Zyl.</th>
-            <th>Zünd-OT [°KW]</th>
-            <th>p_mi netto [bar]</th>
-            <th>p_max [bar]</th>
-            <th>Lage p_max [°]</th>
-            <th>MFB50 [°]</th>
-            <th>Liefergrad [-]</th>
-            <th>Restgas [%]</th>
-            <th>λ [-]</th>
-            <th>T Auslassventil [°C]</th>
-          </tr>
-        </thead>
-        <tbody className="font-mono">
-          {r.cylinders.map((c) => (
-            <tr key={c.index} className="text-right">
-              <td className="text-left">{c.index}</td>
-              <td>{f(c.fireAngle, 0)}</td>
-              <td>{f(c.imepNet / 1e5, 2)}</td>
-              <td>{f(c.pMax / 1e5, 1)}</td>
-              <td>{f(c.thetaPMax, 1)}</td>
-              <td>{f(c.ca50, 1)}</td>
-              <td>{f(c.volEff, 3)}</td>
-              <td>{f(c.residual * 100, 1)}</td>
-              <td>{f(c.lambdaTrapped, 3)}</td>
-              <td>{f(c.TexhValve - 273.15, 0)}</td>
+      <div className="overflow-x-auto [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+        <table className="w-full text-xs">
+          <thead className="text-slate-400">
+            <tr className="text-right">
+              <th className="text-left">Zyl.</th>
+              <th>Zünd-OT [°KW]</th>
+              <th>p_mi netto [bar]</th>
+              <th>p_max [bar]</th>
+              <th>Lage p_max [°]</th>
+              <th>MFB50 [°]</th>
+              <th>Liefergrad [-]</th>
+              <th>Restgas [%]</th>
+              <th>λ [-]</th>
+              <th>T Auslassventil [°C]</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody className="font-mono">
+            {r.cylinders.map((c) => (
+              <tr key={c.index} className="text-right">
+                <td className="text-left">{c.index}</td>
+                <td>{f(c.fireAngle, 0)}</td>
+                <td>{f(c.imepNet / 1e5, 2)}</td>
+                <td>{f(c.pMax / 1e5, 1)}</td>
+                <td>{f(c.thetaPMax, 1)}</td>
+                <td>{f(c.ca50, 1)}</td>
+                <td>{f(c.volEff, 3)}</td>
+                <td>{f(c.residual * 100, 1)}</td>
+                <td>{f(c.lambdaTrapped, 3)}</td>
+                <td>{f(c.TexhValve - 273.15, 0)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -172,7 +174,7 @@ export function PointView() {
 
       {!r && (
         <div className="rounded border border-slate-700 bg-slate-800/50 p-6 text-sm text-slate-300">
-          Parameter links einstellen und <b>Betriebspunkt rechnen</b> drücken. Der Motor wird kurbelwinkelaufgelöst (Schrittweite 0,5°KW) bis zum
+          Parameter im Seitenmenü (am Handy: „☰ Motor“) einstellen und <b>Betriebspunkt rechnen</b> drücken. Der Motor wird kurbelwinkelaufgelöst (Schrittweite 0,5°KW) bis zum
           periodisch eingeschwungenen Zustand gerechnet: Füllung, Restgas, Brennverlauf, Wandwärme und Leistung entstehen aus der Physik.
         </div>
       )}

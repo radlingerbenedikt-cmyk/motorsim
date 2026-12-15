@@ -1,8 +1,10 @@
 name: Deploy GitHub Pages
 
-# Manuell starten (Actions → "Deploy GitHub Pages" → Run workflow).
+# Veröffentlicht automatisch bei jedem Push auf main; manuell über Actions → "Deploy GitHub Pages" → Run workflow.
 # Voraussetzung: Settings → Pages → Source = "GitHub Actions".
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
