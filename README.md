@@ -25,7 +25,7 @@ npm run build      # Produktions-Build nach dist/
 | 3 | Prüfstand (Wirbelstrombremse, Rolle), DIN/EWG/SAE-Korrektur, Logger, Instrumente | **fertig** |
 | 4 | ECU Standalone (Speed-Density, Alpha-N, MAF), Kennfeld-Editor | **fertig** |
 | 5 | Aufladung, Klopfmodell (Douaud-Eyzat), Schadensmodell | **fertig** |
-| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | **Momentenstruktur und Diesel fertig**, Wankel/2-Takt offen |
+| 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | **fertig** |
 | 7 | Presets mit ±8 %-Validierung, Trainingsmodus | **fertig** |
 | – | Gaspedal, Dauerlauf-Prüfprogramme, Live-Änderungen, Dashboard, Skins | **fertig** |
 
@@ -166,7 +166,7 @@ npm run build      # Produktions-Build nach dist/
   und Einfluss der Trägheit, Roots-Ladedruck, Douaud-Eyzat gegen Handrechnung, Oktan-/Temperatur-/Zündeinfluss
   auf das Klopfen, COV(p_mi), ECU-Ladedruck- und Klopfregelung, Schadensgrenzen gegen Handrechnung.
 
-### Phase 6 enthält (bisher)
+### Phase 6 enthält
 
 - **Diesel mit Direkteinspritzung**: Kraftstoff wird zum Spritzbeginn in den geschlossenen Zylinder gegeben
   (Verdampfungswärme aus der Ladung), Zündverzug nach Hardenburg & Hase (Cetanzahl, Druck, Temperatur,
@@ -191,9 +191,35 @@ npm run build      # Produktions-Build nach dist/
   stärker reduziert als bei der klassischen E-Gas-Kennlinie.
   Grenze: Der Zündwirkungsgrad bezieht sich auf den Basis-Zündwinkel (kein eigenes Optimal-Zündkennfeld); liegt
   die Basis nicht genau bei MBT, gibt die Reserve im Modell etwas mehr Moment als vorgesehen.
-- **Offen**: Zweitakt (Spülung über Schlitze, Kurbelkammerpumpe, 360°-Arbeitsspiel) und Wankel (Kammergeometrie
-  des Kreiskolbens, drei Kammern je Läufer, Exzenterwelle) brauchen eigene Kinematik- und Ladungswechselmodelle
-  im Kern (bisher 720°-Viertakt mit Ventilen) und sind noch nicht umgesetzt.
+- **Bauarten** (Kinematik-Abstraktion im Kern): Jeder Zylinder bzw. jede Kammer rechnet im Arbeitsspielwinkel
+  θ ∈ [−360°, 360°) mit 0 = Zünd-OT. Die Welle dreht je Grad Arbeitsspiel um k Grad: Viertakt k = 1,
+  Zweitakt k = ½ (ein Arbeitsspiel je Umdrehung), Wankel k = 1,5 (ein Kammer-Arbeitsspiel je drei
+  Exzenterwellen-Umdrehungen). Zeitschritt, Drehmoment (dx/dφ nach dem Wellenwinkel), Reibmitteldruck, Luft- und
+  Kraftstoffdurchsatz, Prüfstand, ECU und Schadensmodell rechnen mit k bzw. den Umdrehungen je Arbeitsspiel.
+  Der Zündwinkel wird immer in Grad Welle angegeben (°KW bzw. °EW).
+- **Zweitakt** (Bauart „Zweitakt“, `twoStroke.*`): Auslass- und Überströmschlitze werden vom Kolben gesteuert,
+  wirksame Fläche = C_d · Breite · freigegebene Höhe aus der exakten Kurbeltrieb-Kinematik. Die Kurbelkammer ist
+  ein eigener Gasknoten mit veränderlichem Volumen (Kurbelkammer-Verdichtung); die Pumparbeit p·dV geht in die
+  Arbeitsbilanz ein, das Drehmoment rechnet mit p_Zyl − p_KK. Einlass über eine Membran als Rückschlagventil
+  (Öffnung ∝ Δp). Spülung nach dem Exponentialmodell: Anteil verbrannter Gase im Auslassstrom
+  x_aus = 1 − (1 − x_b)^n (n = 1 vollständige Vermischung, n → ∞ Verdrängung). Ausgewiesen werden
+  Fanggrad (trapping efficiency), Spülgrad (scavenging efficiency), Liefergrad, mittlerer Kurbelkammerdruck und
+  Pumparbeit. Resonanzauspuff je Zylinder als 1D-Rohrkette: Krümmer, Diffusor, Bauch, Gegenkonus, Endrohr,
+  Schalldämpfer; die Konusse sind in je fünf Stufen aufgelöst. Die Sidebar zeigt Steuerwinkel, Vorauslass,
+  Schlitzhöhen und die effektive Verdichtung ab Auslass-Schließt.
+- **Wankel** (Bauart „Kreiskolben“, `geometry.rotary`, `rotaryPorts.*`): drei Kammern je Läufer, Kammervolumen
+  V(θ) = V_min + V_h/2·(1 − cos θ) mit V_h = 3√3·R·e·b. Seiteneinlass und Umfangsauslass sind Schlitze mit
+  Steuerzeiten in °EW. Wandflächen: Trochoidenbogen, Läuferflanke mit Mulde, Seitenteile. Der Brennraum ist lang
+  und flach, deshalb verlängert ein Flammenweg-Faktor die Brenndauer. Hubraumangabe wie bei Mazda:
+  Kammervolumen × Läuferzahl.
+- **Serienmotoren**: Yamaha RD 350 LC (Zweitakt-Twin mit Resonanzauspuff) und Mazda 13B (Zweischeiben-Wankel),
+  siehe Tabelle in Phase 7.
+- **Grenzen Zweitakt/Wankel**: Einzonen-Spülmodell (kein Kurzschluss-Strömungsfeld, keine Spülverluste über
+  die Zeit aufgelöst); Konusse als Stufen; die Steuerzeit des RD-Auslasses ist im Modell früher als die
+  Schlitzoberkante (Nebenauslässe und allmählich öffnender Stegschlitz fehlen); keine Auslasssteuerung (YPVS),
+  keine Gemischschmierung (Öl im Kraftstoff), keine Dichtleisten-Leckage und kein Übertritt zwischen den
+  Wankelkammern, keine Doppelzündung (Leading/Trailing) beim Wankel. Die Standalone-ECU und der Prüfstand
+  arbeiten mit beiden Bauarten; die Ventiltrieb-Gruppen werden für Schlitzmotoren ausgeblendet.
 
 ### Phase 7 enthält
 
@@ -208,6 +234,8 @@ npm run build      # Produktions-Build nach dist/
   | GM LS3, 6,2 l V8 OHV | Corvette (C6) | 321 kW / 575 Nm (SAE) | 305,9 kW / 566 Nm | −4,7 % / −1,5 % |
   | VW EA113 2.0 TFSI (BWA) | Golf V GTI | 147 kW / 280 Nm (EWG) | 153,0 kW / 273 Nm | +4,1 % / −2,3 % |
   | VW 1.9 SDI (AQM), Saugdiesel | Golf IV SDI | 50 kW / 133 Nm (EWG) | 51,2 kW / 132 Nm | +2,5 % / −0,4 % |
+  | Yamaha RD 350 LC (4L0), Zweitakt-Twin | RD 350 LC | 34,6 kW / 40 Nm (DIN) | 33,6 kW / 41 Nm | −3,0 % / +3,6 % |
+  | Mazda 13B, Zweischeiben-Wankel 2 × 654 cm³ | RX-7 (FC) | 109 kW / 187 Nm (SAE) | 107,7 kW / 193 Nm | −1,2 % / +3,2 % |
 
   Veröffentlicht sind Bohrung, Hub, Verdichtung, Bauform, Ventiltrieb und – teilweise – Ventilgrößen. Was die
   Hersteller nicht veröffentlichen (Kanaldurchfluss, Nockendaten, Rohrlängen, VANOS-/Ladedruck-Sollwerte), ist
@@ -221,7 +249,7 @@ npm run build      # Produktions-Build nach dist/
   (`src/physics/ecu/faults.ts`): Die ECU rechnet weiter mit ihrer Abstimmung, die Symptome (Gemischabweichung,
   Adaption, Klopfrücknahme, Aussetzer, Leistungsverlust) entstehen aus der Physik. Diagnose aus einer Liste,
   Hinweise auf Abruf, Punktewertung und Erklärung Ursache → Physik → Symptom → Werkstattprüfung.
-- **Validierung**: Volllastkurven der sechs Serienmotoren gegen Herstellerangaben (±8 %), Hubraum aus
+- **Validierung**: Volllastkurven der acht Serienmotoren gegen Herstellerangaben (±8 %), Hubraum aus
   Bohrung/Hub, klopffreie Werks-Zündwinkel; Fehlerbilder: Sensorfehler wirken nur auf die ECU-Sicht, tote
   Zündspule kostet am Prüfstand etwa einen Zylinder, verstopfter Kat/Luftfilter und versetzte Steuerzeiten
   zeigen das Lehrbuch-Symptom.

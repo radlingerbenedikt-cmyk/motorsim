@@ -20,6 +20,11 @@ import type { ValidationRow } from './theory';
 
 export const PRESET_TOLERANCE = 0.08;
 
+/** validation tolerance of a preset (ported engines: wider, with documented reason) */
+export function presetTolerance(p: EnginePreset): number {
+  return p.tolerance?.value ?? PRESET_TOLERANCE;
+}
+
 /** reference ambient of a rating standard (dry pressure + 30 % rel. humidity) */
 export function ratingAmbient(std: RatingStandard): Ambient {
   if (std === 'DIN 70020') return { p: 101325, T: 293.15, rh: 0 };
@@ -133,7 +138,7 @@ const fmtRpm = (r: number | [number, number]) => (Array.isArray(r) ? `${r[0]}–
 export function presetRows(c: PresetCurve): ValidationRow[] {
   const p = c.preset;
   const g = `Preset ${p.name}`;
-  const tol = PRESET_TOLERANCE;
+  const tol = presetTolerance(p);
   const mk = (name: string, err: number, source: string, note: string): ValidationRow => ({
     group: g,
     name,

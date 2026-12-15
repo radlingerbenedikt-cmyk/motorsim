@@ -15,7 +15,9 @@
  */
 import { BOOST_PRESETS, defaultBoost } from '../boost/config';
 import { defaultEngine, type EngineConfig, type OperatingPoint } from '../engine/config';
-import { layoutPreset } from '../engine/layout';
+import { layoutPreset, rotaryLayout } from '../engine/layout';
+import { makeGeometry } from '../engine/geometry';
+import { DEFAULT_EXPANSION_CHAMBER, geometricFromTrapped } from '../engine/ports';
 import type { VvaState } from '../engine/valvetrain';
 
 export type RatingStandard = 'EWG80/1269' | 'SAE J1349' | 'DIN 70020';
@@ -55,6 +57,13 @@ export interface EnginePreset {
   redline: number;
   /** what is estimated rather than published */
   estimated: string[];
+  /** full-load bsfc used to size the injectors [kg/kWh] (default 0.32) */
+  bsfcRated?: number;
+  /**
+   * validation tolerance if it differs from the ±8 % of the four-stroke presets, with
+   * the reason (model limits documented in the README)
+   */
+  tolerance?: { value: number; reason: string };
 }
 
 /** interpolate a [x, y] table (clamped) */
@@ -310,6 +319,76 @@ function vwSDI(): EngineConfig {
 }
 
 /* ------------------------------------------------------------------ */
+/* Yamaha RD 350 LC (4L0) – two-stroke twin, reed valves, 1980         */
+/* ------------------------------------------------------------------ */
+
+function yamahaRD350LC(): EngineConfig {
+  const e = defaultEngine();
+  e.name = 'Yamaha RD 350 LC Zweitakt-Twin (4L0)';
+  // parallel twin, crank pins 180° apart → one firing every 180°
+  const L = layoutPreset('R2', 0.07);
+  L.cylinders = L.cylinders.map((c, i) => ({ ...c, throw: i * 180 }));
+  e.layout = L;
+  // ε is fixed by the quoted trapped ratio at the nominal port edge (97° ATDC); the effective
+  // exhaust timing of the model is earlier, since the 1-D single-zone port lacks the
+  // auxiliary exhaust ports and the gradual opening of the bridged main port
+  const exhaustOpen = 92;
+  const exhaustOpenQuoted = 97;
+  e.geometry = { ...e.geometry, bore: 0.064, stroke: 0.054, conRod: 0.11, pinOffset: 0, compressionRatio: 10, headAreaFactor: 1.15, pistonAreaFactor: 1.05, kinematics: 'crank2' };
+  // Yamaha quotes the trapped ratio 6.2 : 1 (from exhaust-port closure)
+  e.geometry.compressionRatio = Math.round(geometricFromTrapped(makeGeometry(e.geometry), exhaustOpenQuoted, 6.2) * 100) / 100;
+  e.masses = { ...e.masses, piston: 0.2, conRod: 0.18, conRodRotFraction: 0.67, rotBalance: 0.6, crankJ: 0.012, flywheelJ: 0.02 };
+  e.twoStroke = {
+    ...e.twoStroke,
+    exhaustOpen,
+    exhaustWidth: 0.056,
+    exhaustCd: 0.75,
+    transferOpen: 119,
+    transferWidth: 0.11,
+    transferCd: 0.65,
+    crankcaseRatio: 1.5,
+    reedArea: 2e-3,
+    reedCd: 0.6,
+    reedFullDp: 5e3,
+    scavengeExponent: 3,
+    pipe: { ...DEFAULT_EXPANSION_CHAMBER },
+  };
+  // two Mikuni VM26 carburettors → one equivalent throttle, short reed-block intake
+  e.intake = { ...e.intake, airboxVolume: 4e-3, throttleDiameter: 0.037, plenumVolume: 1e-4, runner: { length: 0.12, diameter: 0.034 } };
+  e.exhaust = { ...e.exhaust, wallTemp: 750, wallTempRear: 550 };
+  e.heat = { ...e.heat, Tpiston: 560, Thead: 440, Tliner: 420 };
+  // no valve train, roller bearings: lower friction than a four-stroke
+  e.friction = { A: 0.15e5, B: 0.003, C: 0.02e5, D: 0.0004e5 };
+  e.fuelId = 'super95';
+  return e;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mazda 13B (RX-7 FC, naturally aspirated) – twin-rotor Wankel        */
+/* ------------------------------------------------------------------ */
+
+function mazda13B(): EngineConfig {
+  const e = defaultEngine();
+  e.name = 'Mazda 13B Kreiskolben 2 × 654 cm³ (RX-7 FC)';
+  e.layout = rotaryLayout(2);
+  // trochoid: e = 15 mm, R = 105 mm, b = 80 mm → 654 cm³ per chamber
+  e.geometry = { ...e.geometry, kinematics: 'rotary', rotary: { e: 0.015, R: 0.105, b: 0.08 }, compressionRatio: 9.4, headAreaFactor: 1.0, pistonAreaFactor: 1.15, pinOffset: 0 };
+  e.masses = { ...e.masses, piston: 0, conRod: 0, crankJ: 0.03, flywheelJ: 0.12 };
+  // side intake ports, peripheral exhaust port (FC 13B: IO 32° ATDC, IC 50° ABDC,
+  // EO 75° BBDC, EC 48° ATDC eccentric-shaft angle)
+  e.rotaryPorts = { intakeOpen: 32, intakeClose: 70, exhaustOpen: 75, exhaustClose: 48, intakeArea: 9.5e-4, exhaustArea: 1.1e-3, intakeCd: 0.7, exhaustCd: 0.75 };
+  e.intake = { ...e.intake, throttleDiameter: 0.06, plenumVolume: 3e-3, runner: { length: 0.35, diameter: 0.045 } };
+  e.exhaust = { ...e.exhaust, manifold: 'log', primary: { length: 0.25, diameter: 0.045 } };
+  // housing coolant-cooled, rotor oil-cooled; long, flat chamber (two plugs, leading and
+  // trailing) → long flame travel, higher HC loss in the trailing apex region
+  e.heat = { ...e.heat, Thead: 430, Tpiston: 480, Tliner: 400 };
+  e.combustion = { ...e.combustion, flameTravelFactor: 1.2, etaC: 0.94 };
+  e.friction = { A: 0.1e5, B: 0.002, C: 0.012e5, D: 0.0003e5 };
+  e.fuelId = 'super95';
+  return e;
+}
+
+/* ------------------------------------------------------------------ */
 
 export const ENGINE_PRESETS: EnginePreset[] = [
   {
@@ -405,6 +484,36 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     curveRpms: [1800, 2400, 3200, 4200, 4800],
     estimated: ['Volllast-Einspritzmenge (λ über Drehzahl)', 'Spritzbeginn', 'Nockendaten', 'Kanaldurchfluss'],
   },
+  {
+    id: 'yamaha-rd350lc',
+    name: 'Yamaha RD 350 LC (Zweitakt)',
+    code: '4L0',
+    vehicle: 'Yamaha RD 350 LC, 1980–1982',
+    description: '347-cm³-Zweitakt-Reihenzweizylinder, Wasserkühlung, Membraneinlass, Schlitzsteuerung, Resonanzauspuff je Zylinder, Kurbelkammerspülung, 180°-Kurbelwelle.',
+    build: yamahaRD350LC,
+    reference: { powerKW: 34.6, powerRpm: 8500, torqueNm: 40, torqueRpm: 8000, standard: 'DIN 70020', source: 'Yamaha Prospekt RD 350 LC, 47 PS / 4,1 mkp' },
+    fullLoad: () => ({ lambda: 0.86, vva: vva(0) }),
+    sparkTable: [[5000, 24], [6500, 25], [7500, 25], [8000, 25], [8500, 24], [9000, 25], [9500, 25]],
+    redline: 10000,
+    curveRpms: [5000, 6500, 7500, 8000, 8500, 9000, 9500],
+    estimated: ['Steuerzeiten und Schlitzbreiten', 'Resonanzauspuff (Längen, Durchmesser)', 'Kurbelkammer-Verdichtung', 'Spülexponent', 'Membranquerschnitt'],
+    bsfcRated: 0.55,
+  },
+  {
+    id: 'mazda-13b',
+    name: 'Mazda 13B (Wankel)',
+    code: '13B',
+    vehicle: 'Mazda RX-7 (FC) Sauger, 1986–1988',
+    description: 'Zweischeiben-Kreiskolbenmotor 2 × 654 cm³, Seiteneinlass, Umfangsauslass, zwei Zündkerzen je Läufer, Saugrohreinspritzung.',
+    build: mazda13B,
+    reference: { powerKW: 109, powerRpm: 6500, torqueNm: 187, torqueRpm: 3500, standard: 'SAE J1349', source: 'Mazda Pressedaten RX-7 (FC) 1986, 146 hp / 138 lb-ft' },
+    fullLoad: () => ({ lambda: 0.88, vva: vva(0) }),
+    sparkTable: [[2500, 10.5], [3500, 16], [4500, 21], [5500, 25.5], [6500, 29], [7000, 31]],
+    redline: 7500,
+    curveRpms: [2500, 3500, 4500, 5500, 6500, 7000],
+    estimated: ['Steuerzeiten (Zwischenwerte der 6-Port-Variante)', 'Kanalquerschnitte', 'Saugrohr-/Auslasslängen', 'Flammenweg und Ausbrand der langen Kammer'],
+    bsfcRated: 0.36,
+  },
 ];
 
 // the built engine carries its factory rev limit (the ECU base calibration takes it over)
@@ -414,7 +523,7 @@ for (const p of ENGINE_PRESETS) {
     const cfg: EngineConfig = { ...build(), redlineRpm: p.redline };
     // injectors sized like the factory: rated power at ≈ 80 % duty (bsfc ≈ 0.32 kg/kWh at full load)
     const perCyl = p.reference.powerKW / cfg.layout.cylinders.length;
-    const flow = Math.round((((perCyl * 0.32 * 1000) / 60 / 0.745) / 0.8) / 10) * 10;
+    const flow = Math.round((((perCyl * (p.bsfcRated ?? 0.32) * 1000) / 60 / 0.745) / 0.8) / 10) * 10;
     cfg.injection = { ...cfg.injection, injector: { ...cfg.injection.injector, flowCcMin: Math.max(flow, cfg.injection.injector.flowCcMin) } };
     return cfg;
   };

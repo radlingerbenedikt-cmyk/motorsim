@@ -187,7 +187,15 @@ export class Cylinder {
   /** firing TDC of this cylinder in global crank angle (cyl 1 = 0) [°] */
   readonly fireAngle: number;
 
+  /** SHAFT speed [1/min] (time per cycle degree: see cycleRpm) */
   rpm = 3000;
+  /**
+   * speed of the working cycle in four-stroke terms [1/min]: one cycle degree takes
+   * 1/(6·cycleRpm) s (two-stroke: 2·rpm, Wankel chamber: rpm/1.5; geometry.ts)
+   */
+  get cycleRpm(): number {
+    return this.rpm / this.geo.k;
+  }
   sparkAdvance = 20;
   /** ignition enabled for the coming cycle (false: spark cut by the ECU) */
   sparkEnabled = true;
@@ -208,6 +216,7 @@ export class Cylinder {
   private woschniPhase: WoschniPhase = 'gasExchange';
   private sparkPending = true;
   private prevIntakeOpen = false;
+  private prevAnyOpen = false;
   acc: CylAcc = newCylAcc();
   /** cycle-to-cycle variation: random source (null = mean cycle, steady-state analysis) */
   rng: (() => number) | null = null;
@@ -303,7 +312,12 @@ export class Cylinder {
    */
   events(theta: number, intakeOpen: boolean, open: boolean) {
     if (this.mode === 'twoZone' && open) this.mergeZones();
-    if (this.prevIntakeOpen && !intakeOpen && theta < 0) {
+    // trapping: four-stroke at intake-valve closure (IVC); ported engines (two-stroke,
+    // Wankel) when the LAST port closes – the exhaust port of a two-stroke closes after
+    // the transfer ports, and the charge leaving it until then is not trapped
+    const trap = this.geo.kin === 'crank4' ? this.prevIntakeOpen && !intakeOpen : this.prevAnyOpen && !open;
+    this.prevAnyOpen = open;
+    if (trap && theta < 0) {
       // IVC: trapped state & Woschni reference
       const C = this.node;
       this.ref = { p: C.p, T: C.T, V: C.V };
@@ -416,7 +430,7 @@ export class Cylinder {
       bore: this.geo.bore,
       hc: this.geo.hc,
       meanPistonSpeed: meanPistonSpeed(this.geo, this.rpm),
-      rpm: this.rpm,
+      rpm: this.cycleRpm,
       turbulence: this.cfg.combustion.turbulence,
       p: pCh,
       Tu: TCh,
@@ -473,7 +487,7 @@ export class Cylinder {
     const p = c.p * Math.pow(V / Vch, g);
     const T = c.T * Math.pow(V / Vch, g - 1);
     const delay = Math.min(
-      hardenburgHaseDelay({ cetane: this.fuel.spec.cetane ?? 50, meanPistonSpeed: meanPistonSpeed(this.geo, this.rpm), p, T }),
+      hardenburgHaseDelay({ cetane: this.fuel.spec.cetane ?? 50, meanPistonSpeed: meanPistonSpeed(this.geo, this.rpm), p, T }) / this.geo.k,
       90,
     );
     this.ciSoi = theta;
@@ -495,7 +509,7 @@ export class Cylinder {
     mixThermo(ctx, yU, thU);
     mixThermo(ctx, yP, thP);
     const phi = equivalenceRatio(ctx, yU);
-    const watson = watsonParams(theta, phi, this.ciDelay, this.rpm);
+    const watson = watsonParams(theta, phi, this.ciDelay, this.cycleRpm);
     const Tad = temperatureFromH(thP, enthalpy(thU, c.T), 2300);
     const wiebe: WiebeParams = { theta0: theta, dur1: watson.dRef, m1: 2, dur2: watson.dRef, m2: 1, f2: 0 };
     const ca10 = watsonAngleAt(watson, 0.1);
@@ -620,7 +634,7 @@ export class Cylinder {
 
     const dW = 0.5 * (tz.p + p1) * (V1 - V0);
     acc.work += dW;
-    if (th1 > -180 && th1 <= 180) acc.Wgross += dW;
+    if ((th1 > -180 && th1 <= 180) || this.geo.kin === 'crank2') acc.Wgross += dW;
     acc.qWall += Qu + Qb;
     const burned = dm * this.burn!.yU[FUEL] * (this.test.etaC ?? this.cfg.combustion.etaC);
     acc.hrr += burned * this.fuel.LHV;
@@ -631,7 +645,7 @@ export class Cylinder {
       this.knockI += dt / (this.cfg.combustion.knockFactor * ignitionDelay(this.ON, p1, TuNew, this.phiIvc));
       acc.knockIntegral = this.knockI;
       if (this.knockI >= 1 && x1 < 0.995) {
-        b.knock = { theta: th1, x: x1, dTheta: knockBurnAngle(this.rpm) };
+        b.knock = { theta: th1, x: x1, dTheta: knockBurnAngle(this.cycleRpm) };
         acc.knock = { theta: th1, x: x1, p: p1, mapo: knockIntensity(x1, p1) };
       }
     }
@@ -716,7 +730,7 @@ export class Cylinder {
     const dW = 0.5 * (p0 + C.p) * (V1 - V0);
     acc.work += dW;
     const th1 = theta + h;
-    if (th1 > -180 && th1 <= 180) acc.Wgross += dW;
+    if ((th1 > -180 && th1 <= 180) || this.geo.kin === 'crank2') acc.Wgross += dW;
   }
 
   /** peak tracking after a full crank step */

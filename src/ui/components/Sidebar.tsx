@@ -1,10 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
 import { LiveBadge } from './LiveBadge';
 import { useStore } from '../../state/store';
-import { ENGINE_GROUPS, OPERATING_GROUP, setPath, type ParamGroup } from '../params';
+import { ENGINE_GROUPS, ENGINE_KIND_NAMES, OPERATING_GROUP, engineKind, setPath, type ParamGroup } from '../params';
 import { ParamField } from './ParamField';
 import { FUELS, buildFuel } from '../../physics/thermo/fuels';
-import { makeGeometry, meanPistonSpeed } from '../../physics/engine/geometry';
+import { makeGeometry, meanPistonSpeed, nominalDisplacement } from '../../physics/engine/geometry';
+import { trappedCompressionRatio, twoStrokePorts } from '../../physics/engine/ports';
 import { makeCam, valveTiming } from '../../physics/engine/cam';
 import { defaultEngine, normalizeConfig, referenceSingleCylinder, turboEngine, type EngineConfig } from '../../physics/engine/config';
 import { Tip } from './Tip';
@@ -35,7 +36,8 @@ function Derived({ cfg, rpm }: { cfg: EngineConfig; rpm: number }) {
       const t1 = valveTiming(ci, ce, 0.001);
       const t5 = valveTiming(ci, ce, 0.00127);
       const f = buildFuel(FUELS[cfg.fuelId]);
-      return { ok: true as const, g, t1, t5, f, sp: meanPistonSpeed(g, rpm) };
+      const tp = g.kin === 'crank2' ? twoStrokePorts(g, cfg.twoStroke) : null;
+      return { ok: true as const, g, t1, t5, f, sp: meanPistonSpeed(g, rpm), tp, epsT: tp ? trappedCompressionRatio(g, cfg.twoStroke.exhaustOpen) : NaN };
     } catch (e) {
       return { ok: false as const, err: (e as Error).message };
     }
@@ -47,6 +49,39 @@ function Derived({ cfg, rpm }: { cfg: EngineConfig; rpm: number }) {
       <span className="font-mono text-slate-100">{v}</span>
     </div>
   );
+  const kin = d.g.kin;
+  if (kin === 'rotary') {
+    const n = cfg.layout.cylinders.length;
+    return (
+      <div className="space-y-0.5">
+        {row('Bauart', 'Wankel-Kreiskolben')}
+        {row('Läufer / Kammern', `${n / 3} / ${n}`)}
+        {row('Kammervolumen V_h', `${(d.g.Vd * 1e6).toFixed(1)} cm³`, 'V_h = 3√3·R·e·b (Hubvolumen einer Kammer).')}
+        {row('Hubraum (Mazda-Angabe)', `${(nominalDisplacement(d.g, n) * 1e6).toFixed(0)} cm³`, 'Kammervolumen × Läuferzahl. Jede Kammer arbeitet einmal je drei Wellenumdrehungen, ein Läufer zündet also einmal pro Umdrehung – thermodynamisch wie ein Zweitakter dieses Hubraums bzw. ein Viertakter mit doppeltem Hubraum.')}
+        {row('R/e', (cfg.geometry.rotary!.R / cfg.geometry.rotary!.e).toFixed(2))}
+        {row('Dichtleisten-Gleitgeschw.', `${d.sp.toFixed(1)} m/s`, 'Mittlere Gleitgeschwindigkeit der Läuferflanke am Gehäuse, 2π·R·n/3 (der Läufer dreht mit n/3).')}
+        {row('Kraftstoff AFR_st', `${d.f.afrStoich.toFixed(2)} : 1`)}
+      </div>
+    );
+  }
+  if (kin === 'crank2' && d.tp) {
+    const t = d.tp.timing;
+    return (
+      <div className="space-y-0.5">
+        {row('Bauart', 'Zweitakt, Schlitzsteuerung')}
+        {row('Hubraum gesamt (berechnet)', `${(d.g.Vd * cfg.layout.cylinders.length * 1e6).toFixed(0)} cm³`)}
+        {row('Hubraum je Zylinder', `${(d.g.Vd * 1e6).toFixed(1)} cm³`)}
+        {row('Verdichtung effektiv (ab AS)', `${d.epsT.toFixed(2)} : 1`, 'Volumen bei Auslass-Schließt / Kompressionsvolumen – so geben die Hersteller die Verdichtung beim Zweitakter an.')}
+        {row('Auslass öffnet / schließt', `${t.eo.toFixed(0)}° / ${t.ec.toFixed(0)}° n.OT`)}
+        {row('Überströmer öffnen / schließen', `${t.to.toFixed(0)}° / ${t.tc.toFixed(0)}° n.OT`)}
+        {row('Auslass- / Überström-Steuerwinkel', `${(t.ec - t.eo).toFixed(0)}° / ${(t.tc - t.to).toFixed(0)}°`)}
+        {row('Vorauslass', `${t.blowdown.toFixed(0)}°`, 'Zeit zwischen Auslass- und Überströmeröffnung, in der der Zylinderdruck abgebaut werden muss.')}
+        {row('Schlitzhöhe Auslass / Überström', `${(d.tp.hExhaust * 1000).toFixed(1)} / ${(d.tp.hTransfer * 1000).toFixed(1)} mm`)}
+        {row('mittl. Kolbengeschw.', `${d.sp.toFixed(2)} m/s`)}
+        {row('Kraftstoff AFR_st', `${d.f.afrStoich.toFixed(2)} : 1`)}
+      </div>
+    );
+  }
   return (
     <div className="space-y-0.5">
       {row('Hubraum gesamt (berechnet)', `${(d.g.Vd * cfg.layout.cylinders.length * 1e6).toFixed(0)} cm³`, 'Aus Bohrung, Hub, Pleuel, Desachsierung und Zylinderzahl berechnet – nicht eingegeben.')}
@@ -144,7 +179,10 @@ export function Sidebar() {
       <Group g={{ title: 'Berechnete Kenngrößen' }} open>
         <Derived cfg={cfg} rpm={op.rpm} />
       </Group>
-      {ENGINE_GROUPS.map((g) => (
+      <div className="border-b border-slate-800 px-3 py-1.5 text-[11px] text-slate-400" data-testid="engine-kind">
+        Bauart: <span className="text-slate-200">{ENGINE_KIND_NAMES[engineKind(cfg)]}</span>
+      </div>
+      {ENGINE_GROUPS.filter((g) => !g.kinds || g.kinds.includes(engineKind(cfg))).map((g) => (
         <Group key={g.title} g={g}>
           {g.params.map((p) => (
             <ParamField key={p.path} def={p} source={cfg} onChange={(v) => updateCfg(p.path, v)} />

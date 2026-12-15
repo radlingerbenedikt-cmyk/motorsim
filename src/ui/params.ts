@@ -45,10 +45,25 @@ export interface ParamDef {
   tip: string;
 }
 
+export type EngineKind = 'crank4' | 'crank2' | 'rotary';
+
 export interface ParamGroup {
   title: string;
   params: ParamDef[];
+  /** shown only for these engine types (default: all) */
+  kinds?: EngineKind[];
 }
+
+/** engine type of a configuration (geometry.kinematics, default four-stroke) */
+export function engineKind(cfg: { geometry: { kinematics?: EngineKind } }): EngineKind {
+  return cfg.geometry.kinematics ?? 'crank4';
+}
+
+export const ENGINE_KIND_NAMES: Record<EngineKind, string> = {
+  crank4: 'Viertakt-Hubkolbenmotor',
+  crank2: 'Zweitakt-Hubkolbenmotor (Schlitze, Kurbelkammerspülung)',
+  rotary: 'Wankel-Kreiskolbenmotor',
+};
 
 const c = (path: string, label: string, unit: Unit, min: number, max: number, step: number, tip: string): ParamDef => ({
   target: 'cfg',
@@ -77,7 +92,7 @@ export const OPERATING_GROUP: ParamGroup = {
     o('rpm', 'Drehzahl', U.rpm, 500, 12000, 100, 'Die Wirbelstrombremse hält diese Drehzahl konstant. Höhere Drehzahl: mehr Turbulenz (schnellere Verbrennung in ms), aber weniger Zeit für Ladungswechsel und Verbrennung pro °KW.'),
     o('throttle', 'Drosselklappe', U.pct, 0, 100, 1, 'Öffnung der Drosselklappe. Gedrosselt sinkt der Saugrohrdruck: weniger Füllung, mehr Restgas, höhere Ladungswechselverluste.'),
     o('lambda', 'Lambda λ', U.none, 0.6, 1.8, 0.01, 'Luftverhältnis. λ < 1 fett (mehr Leistung bis ca. 0,85–0,9, mehr CO/HC), λ > 1 mager (besserer Wirkungsgrad, langsamere Flamme, mehr NOx bis ca. 1,1).'),
-    o('sparkAdvance', 'Zündzeitpunkt / Spritzbeginn', U.deg, -20, 60, 0.5, 'Ottomotor: Zündwinkel in °KW vor ZOT. Zu früh: hoher Spitzendruck, Kompressionsarbeit gegen die Flamme (später: Klopfen). Zu spät: Druck baut sich erst in der Expansion auf, heißes Abgas. Optimum = MBT. Diesel: Spritzbeginn in °KW vor ZOT; die Zündung folgt nach dem Zündverzug (Hardenburg-Hase). Lambda ist beim Diesel die Last (Einspritzmenge), unter λ ≈ 1,2 rußt der Motor.'),
+    o('sparkAdvance', 'Zündzeitpunkt / Spritzbeginn', U.deg, -20, 60, 0.5, 'Ottomotor: Zündwinkel in °KW vor ZOT. Zu früh: hoher Spitzendruck, Kompressionsarbeit gegen die Flamme (später: Klopfen). Zu spät: Druck baut sich erst in der Expansion auf, heißes Abgas. Optimum = MBT. Zweitakt: °KW vor OT; Wankel: Grad Exzenterwelle (°EW) vor OT der Kammer. Diesel: Spritzbeginn in °KW vor ZOT; die Zündung folgt nach dem Zündverzug (Hardenburg-Hase). Lambda ist beim Diesel die Last (Einspritzmenge), unter λ ≈ 1,2 rußt der Motor.'),
     o('ambient.p', 'Umgebungsdruck', U.bar, 0.5, 1.1, 0.005, 'Luftdruck. Pro 1000 m Höhe ca. −11 % – die Füllung eines Saugers sinkt nahezu proportional.'),
     o('ambient.T', 'Ansauglufttemperatur', U.degC, -30, 60, 1, 'Kältere Luft ist dichter (mehr Füllung) und mindert die Klopfneigung.'),
     o('vva.intakeAdvance', 'Einlassnocken früh', U.deg, 0, 80, 1, 'Nockenwellenversteller Einlass (nur wirksam, wenn im Builder aktiviert). Früher: mehr Überschneidung (interne AGR), früheres Einlassschließen (Drehmoment unten).'),
@@ -90,18 +105,69 @@ export const OPERATING_GROUP: ParamGroup = {
 export const ENGINE_GROUPS: ParamGroup[] = [
   {
     title: 'Kurbeltrieb & Brennraum',
+    kinds: ['crank4', 'crank2'],
     params: [
       c('geometry.bore', 'Bohrung', U.mm, 40, 140, 0.1, 'Zylinderdurchmesser. Größere Bohrung erlaubt größere Ventile, verlängert aber den Flammenweg.'),
       c('geometry.stroke', 'Hub', U.mm, 30, 140, 0.1, 'Hub = 2 × Kurbelradius. Bestimmt mit der Drehzahl die Kolbengeschwindigkeit (Belastung, Reibung, Turbulenz).'),
       c('geometry.conRod', 'Pleuellänge', U.mm, 80, 250, 0.1, 'Mitte–Mitte. Kurzes Pleuel: größere Kolbenbeschleunigung am OT, stärkere Seitenkräfte.'),
       c('geometry.pinOffset', 'Kolbenbolzen-Desachsierung', U.mm, -3, 3, 0.1, 'Versatz des Bolzens zur Zylinderachse. Verschiebt den OT leicht, verringert Kolbenkippen (Geräusch).'),
-      c('geometry.compressionRatio', 'Verdichtung ε', U.none, 6, 20, 0.1, 'Geometrisches Verdichtungsverhältnis. Höher = besserer Wirkungsgrad, aber höhere Kompressionsendtemperatur (Klopfen ab Phase 5).'),
+      c('geometry.compressionRatio', 'Verdichtung ε', U.none, 6, 20, 0.1, 'Geometrisches Verdichtungsverhältnis über den vollen Hub. Höher = besserer Wirkungsgrad, aber höhere Kompressionsendtemperatur (Klopfen ab Phase 5). Zweitakt: die Hersteller geben meist das kleinere „effektive“ Verhältnis ab Auslass-Schließt an (siehe Berechnete Kenngrößen).'),
       c('geometry.headAreaFactor', 'Brennraumdach-Fläche', U.none, 1, 1.6, 0.01, 'Oberfläche Zylinderkopf / Kolbenfläche. Dachbrennraum ≈ 1,15–1,3. Mehr Fläche = mehr Wandwärmeverlust.'),
       c('geometry.pistonAreaFactor', 'Kolbenboden-Fläche', U.none, 1, 1.6, 0.01, 'Oberfläche Kolbenboden / Kolbenfläche (Mulden, Taschen > 1).'),
     ],
   },
   {
+    title: 'Kreiskolben (Wankel)',
+    kinds: ['rotary'],
+    params: [
+      c('geometry.rotary.e', 'Exzentrizität e', U.mm, 8, 25, 0.1, 'Abstand Exzenterwellen-Mitte → Läufermitte. Kammervolumen V_h = 3√3·R·e·b; größeres e: mehr Hubraum, aber „spitzere“ Trochoide und höhere Dichtleistengeschwindigkeit.'),
+      c('geometry.rotary.R', 'Erzeugender Radius R', U.mm, 60, 150, 0.5, 'Abstand Läufermitte → Läuferspitze (Dichtleiste). R/e ≈ 6–7,5 bei Serienmotoren (13B: 7).'),
+      c('geometry.rotary.b', 'Läuferbreite b', U.mm, 40, 120, 0.5, 'Breite von Läufer und Gehäuse. Breit: mehr Hubraum ohne höhere Dichtleistengeschwindigkeit, aber längere Seitendichtung.'),
+      c('geometry.compressionRatio', 'Verdichtung ε', U.none, 6, 12, 0.1, 'V_max/V_min einer Kammer. Begrenzt durch die Läufermulde (Brennraum im Läufer); 13B ≈ 9,4–10.'),
+      c('geometry.headAreaFactor', 'Gehäusefläche-Faktor', U.none, 0.8, 1.6, 0.01, 'Trochoidenbogen über der Kammer relativ zur Läuferflanke. Mehr Fläche: mehr Wandwärme.'),
+      c('geometry.pistonAreaFactor', 'Läuferflanken-Faktor (Mulde)', U.none, 1, 1.6, 0.01, 'Läuferflanke inkl. Brennraummulde relativ zur ebenen Flanke.'),
+      c('rotaryPorts.intakeOpen', 'Einlass öffnet', lin('° EW n. OT', 1), 0, 80, 1, 'Seiteneinlass öffnet nach dem Ladungswechsel-OT, in Grad Exzenterwelle (ein Kammer-Arbeitsspiel = 1080° EW).'),
+      c('rotaryPorts.intakeClose', 'Einlass schließt', lin('° EW n. UT', 1), 0, 120, 1, 'Spätes Schließen: mehr Füllung bei hoher Drehzahl (Nachladen), Rückschieben bei niedriger Drehzahl – wie die Einlassnocke beim Viertakter.'),
+      c('rotaryPorts.exhaustOpen', 'Auslass öffnet', lin('° EW v. UT', 1), 30, 120, 1, 'Umfangsauslass öffnet vor dem Expansions-UT. Früher: weniger Ausschiebearbeit, aber Expansionsarbeit geht verloren.'),
+      c('rotaryPorts.exhaustClose', 'Auslass schließt', lin('° EW n. OT', 1), 0, 90, 1, 'Mit „Einlass öffnet“ ergibt sich die Überschneidung (Restgas im Leerlauf, Spülung bei Volllast).'),
+      c('rotaryPorts.intakeArea', 'Einlass-Querschnitt je Kammer', U.mm2, 100, 3000, 10, 'Voller Querschnitt der Seiteneinlässe (Primär + Sekundär).'),
+      c('rotaryPorts.exhaustArea', 'Auslass-Querschnitt je Kammer', U.mm2, 100, 3000, 10, 'Querschnitt des Umfangsauslasses.'),
+    ],
+  },
+  {
+    title: 'Zweitakt: Schlitze & Kurbelkammer',
+    kinds: ['crank2'],
+    params: [
+      c('twoStroke.exhaustOpen', 'Auslass öffnet', lin('°KW n. OT', 1), 70, 130, 0.5, 'Oberkante des Auslassschlitzes als Kurbelwinkel. Früher öffnen (kleinerer Wert): längerer Vorauslass, mehr Spitzenleistung bei hoher Drehzahl, weniger Expansionsarbeit und kleinere effektive Verdichtung.'),
+      c('twoStroke.exhaustWidth', 'Auslass-Breite (wirksam)', U.mm, 10, 120, 0.5, 'Summe der Sehnenbreiten von Haupt- und Nebenauslässen.'),
+      c('twoStroke.transferOpen', 'Überströmer öffnen', lin('°KW n. OT', 1), 90, 150, 0.5, 'Die Differenz zu „Auslass öffnet“ ist der Vorauslass (blowdown): so lange muss der Zylinderdruck unter den Kurbelkammerdruck fallen, sonst strömt Abgas in die Kurbelkammer zurück.'),
+      c('twoStroke.transferWidth', 'Überströmer-Breite (wirksam)', U.mm, 10, 150, 0.5, 'Summe der Breiten aller Überströmkanäle.'),
+      c('twoStroke.crankcaseRatio', 'Kurbelkammer-Verdichtung', U.none, 1.1, 2, 0.01, 'V_max / V_min der Kurbelkammer (Primärverdichtung). Höher: kräftigeres Spülen bei niedriger Drehzahl, aber Strömungsverluste bei hoher.'),
+      c('twoStroke.reedArea', 'Membran-Querschnitt', U.mm2, 100, 5000, 10, 'Durchflussquerschnitt der voll geöffneten Membranzungen.'),
+      c('twoStroke.reedFullDp', 'Membran: Δp voll offen', U.bar, 0.01, 0.5, 0.005, 'Druckdifferenz, bei der die Zungen voll öffnen (weiche Zungen: klein).'),
+      c('twoStroke.scavengeExponent', 'Spülgüte (Exponent n)', U.none, 1, 5, 0.1, 'Modell der Spülung: Anteil verbrannter Gase im Auslassstrom x_aus = 1 − (1 − x_b)^n. n = 1: vollständige Vermischung (schlechte Querspülung), n ≈ 2–3: gute Umkehrspülung, groß: Verdrängungsspülung.'),
+      c('twoStroke.crankcaseWallTemp', 'Wandtemp. Kurbelkammer', U.degC, 0, 150, 1, 'Heizt die Frischladung vor dem Überströmen auf.'),
+    ],
+  },
+  {
+    title: 'Resonanzauspuff (Zweitakt)',
+    kinds: ['crank2'],
+    params: [
+      c('twoStroke.pipe.headerLength', 'Krümmer Länge', U.mm, 0, 800, 5, 'Vom Auslassschlitz bis zum Diffusor. Bestimmt mit dem Diffusor, wann die Saugwelle zurückkommt. 0 = normale Abgasanlage statt Resonanzauspuff.'),
+      c('twoStroke.pipe.headerDiameter', 'Krümmer Ø', U.mm, 20, 80, 0.5, 'Innendurchmesser am Auslass.'),
+      c('twoStroke.pipe.diffuserLength', 'Diffusor Länge', U.mm, 50, 800, 5, 'Erweiterungskonus: wirft die Auslass-Druckwelle als Unterdruckwelle zurück, die Frischgas durch die Überströmer zieht. Länger: breiteres, schwächeres Band.'),
+      c('twoStroke.pipe.bellyDiameter', 'Bauch Ø', U.mm, 40, 200, 1, 'Größter Durchmesser. Großes Flächenverhältnis zum Krümmer: starke Reflexion.'),
+      c('twoStroke.pipe.bellyLength', 'Bauch Länge', U.mm, 0, 800, 5, 'Zylindrischer Mittelteil; verschiebt den Gegenkonus und damit die Abstimmdrehzahl.'),
+      c('twoStroke.pipe.baffleLength', 'Gegenkonus Länge', U.mm, 30, 600, 5, 'Rückwärtskonus: wirft eine Überdruckwelle zurück, die die ausgespülte Frischladung kurz vor Auslass-Schließt in den Zylinder zurückdrückt (Nachladen).'),
+      c('twoStroke.pipe.stingerLength', 'Endrohr Länge', U.mm, 0, 600, 5, 'Drosselstück am Ende: hält den mittleren Druck im Auspuff.'),
+      c('twoStroke.pipe.stingerDiameter', 'Endrohr Ø', U.mm, 10, 50, 0.5, 'Zu eng: hoher Gegendruck, heißer Kolben. Zu weit: schwache Rückwelle.'),
+      c('twoStroke.pipe.silencerVolume', 'Schalldämpfer-Volumen', U.l, 0, 10, 0.1, 'Endschalldämpfer nach dem Endrohr.'),
+      c('twoStroke.pipe.wallTemp', 'Wandtemperatur Birne', U.degC, 100, 900, 5, 'Heißere Birne: höhere Schallgeschwindigkeit, die Abstimmung wandert zu höherer Drehzahl.'),
+    ],
+  },
+  {
     title: 'Einlassventile & Nocken',
+    kinds: ['crank4'],
     params: [
       c('intakeValve.count', 'Anzahl', U.none, 1, 3, 1, 'Einlassventile pro Zylinder.'),
       c('intakeValve.diameter', 'Ventilteller-Ø', U.mm, 15, 60, 0.1, 'Innerer Sitz-Ø. Bezugsfläche für die Flowbench-Durchflusszahl.'),
@@ -113,6 +179,7 @@ export const ENGINE_GROUPS: ParamGroup[] = [
   },
   {
     title: 'Auslassventile & Nocken',
+    kinds: ['crank4'],
     params: [
       c('exhaustValve.count', 'Anzahl', U.none, 1, 3, 1, 'Auslassventile pro Zylinder.'),
       c('exhaustValve.diameter', 'Ventilteller-Ø', U.mm, 15, 55, 0.1, 'Innerer Sitz-Ø des Auslassventils.'),
@@ -176,6 +243,7 @@ export const ENGINE_GROUPS: ParamGroup[] = [
   },
   {
     title: 'Ventiltrieb-Dynamik',
+    kinds: ['crank4'],
     params: [
       c('valvetrain.springI.rate', 'Federrate Einlass', U.nmm, 5, 200, 0.5, 'Steifigkeit der Ventilfeder. Höher: spätes Ventilflattern, aber mehr Reibung und Nockenbelastung.'),
       c('valvetrain.springI.preload', 'Vorspannkraft Einlass', U.newton, 50, 1000, 5, 'Federkraft bei geschlossenem Ventil (Einbaumaß).'),

@@ -23,6 +23,13 @@ function Kpis({ r, reference: ref }: { r: EngineResult; reference: EngineResult 
       {k('p_mr Reibung', r.fmep / 1e5, 'bar', ref && ref.fmep / 1e5, 'Reibmitteldruck nach Chen-Flynn.')}
       {k('Liefergrad λ_L', r.volEff, '-', ref?.volEff, 'Zugeführte trockene Luftmasse / (Dichte der Umgebungsluft × Hubraum). Entsteht aus Nocken, Strömung, Drosselung, Restgas und Aufheizung.')}
       {k('Restgas', r.residual * 100, '%', ref && ref.residual * 100, 'Anteil verbrannten Gases an der eingeschlossenen Ladung bei „Einlass schließt“.')}
+      {r.kinematics === 'crank2' && (
+        <>
+          {k('Fanggrad', r.trappingEff * 100, '%', ref?.trappingEff !== undefined ? ref.trappingEff * 100 : undefined, 'Trapping efficiency: im Zylinder verbliebene Frischladung / zugeführte Frischladung. Der Rest geht beim Spülen direkt in den Auspuff.')}
+          {k('Spülgrad', r.scavengingEff * 100, '%', ref?.scavengingEff !== undefined ? ref.scavengingEff * 100 : undefined, 'Scavenging efficiency: Frischladung / gesamte eingeschlossene Ladung bei Auslass-Schließt.')}
+          {k('p Kurbelkammer (Mittel)', r.pCrankcaseMean / 1e5, 'bar', ref?.pCrankcaseMean !== undefined ? ref.pCrankcaseMean / 1e5 : undefined, 'Mittlerer Druck der Kurbelkammerpumpe.')}
+        </>
+      )}
       {k('p_max', r.pMax / 1e5, 'bar', ref && ref.pMax / 1e5)}
       {k('Lage p_max', r.thetaPMax, '°n.OT', ref?.thetaPMax, 'Bei MBT liegt der Spitzendruck typisch 12–18° nach OT.')}
       {k('MFB50', r.burn?.ca50 ?? NaN, '°n.OT', ref?.burn?.ca50 ?? undefined, 'Verbrennungsschwerpunkt (50 % umgesetzt). Bei MBT ca. 6–10° n. OT.')}
@@ -123,8 +130,11 @@ export function PointView() {
     if (!r?.trace) return null;
     const t = r.trace;
     const rt = reference?.trace && reference.trace.theta.length === t.theta.length ? reference.trace : null;
+    // ported engines (two-stroke, Wankel) record the effective port area C_d·A instead of a lift
+    const ls = r.kinematics && r.kinematics !== 'crank4' ? 1e4 : 1000;
     return {
-      p: [t.theta, map(t.p, (v) => v / 1e5), ...(rt ? [map(rt.p, (v) => v / 1e5)] : []), map(t.liftI, (v) => v * 1000), map(t.liftE, (v) => v * 1000)],
+      ports: ls !== 1000,
+      p: [t.theta, map(t.p, (v) => v / 1e5), ...(rt ? [map(rt.p, (v) => v / 1e5)] : []), map(t.liftI, (v) => v * ls), map(t.liftE, (v) => v * ls)],
       hasRef: !!rt,
       burn: [t.theta, map(t.xb, (v) => v * 100), t.hrr],
       temp: [t.theta, t.T, t.Tu, t.Tb],
@@ -191,19 +201,19 @@ export function PointView() {
         <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
           <div className="panel">
             <Chart
-              title="Zylinderdruck p(φ) und Ventilhub"
-              xLabel="°KW"
+              title={charts.ports ? 'Zylinderdruck p(θ) und wirksame Schlitzfläche' : 'Zylinderdruck p(φ) und Ventilhub'}
+              xLabel={charts.ports ? '° Arbeitsspiel' : '°KW'}
               xRange={[-360, 360]}
               data={charts.p}
               series={[
                 { label: 'p [bar]', color: '#f59e0b', scale: 'p' },
                 ...(charts.hasRef ? [{ label: 'p Referenz [bar]', color: '#38bdf8', scale: 'p', dash: [4, 3] }] : []),
-                { label: 'Hub Einlass [mm]', color: '#22c55e', scale: 'l', width: 1 },
-                { label: 'Hub Auslass [mm]', color: '#ef4444', scale: 'l', width: 1 },
+                { label: charts.ports ? (r?.kinematics === 'crank2' ? 'C_d·A Überström [cm²]' : 'C_d·A Einlass [cm²]') : 'Hub Einlass [mm]', color: '#22c55e', scale: 'l', width: 1 },
+                { label: charts.ports ? 'C_d·A Auslass [cm²]' : 'Hub Auslass [mm]', color: '#ef4444', scale: 'l', width: 1 },
               ]}
               axes={[
                 { scale: 'p', label: 'p [bar]' },
-                { scale: 'l', label: 'Ventilhub [mm]' },
+                { scale: 'l', label: charts.ports ? 'C_d·A [cm²]' : 'Ventilhub [mm]' },
               ]}
             />
           </div>
@@ -261,7 +271,7 @@ export function PointView() {
               ]}
             />
           </div>
-          <div className="panel">
+          {!charts.ports && <div className="panel">
             <Chart
               title="Ventilhub: Nocken (kinematisch) und Ventil (dynamisch), Zylinder 1"
               xLabel="°KW"
@@ -275,7 +285,7 @@ export function PointView() {
               ]}
               axes={[{ scale: 'l', label: 'Hub [mm]' }]}
             />
-          </div>
+          </div>}
           <div className="panel">
             <Chart
               title="Momentanes Kurbelwellen-Drehmoment (Gas- + Massenkräfte − Reibung)"

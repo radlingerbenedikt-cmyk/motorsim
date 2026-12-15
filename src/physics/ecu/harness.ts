@@ -66,7 +66,7 @@ export class EcuHarness {
     const dt = inp.dt;
     const F = this.faults;
     const pMan = r ? r.pPlenumMean : inp.pAmb;
-    const airKgH = r ? r.mAir * (inp.rpm / 120) * 3600 : 0;
+    const airKgH = r ? r.mAir * (inp.rpm / (60 * (r.revsPerCycle ?? 2))) * 3600 : 0;
     let lam = NaN;
     if (r && r.lambdaExhaust.length) {
       let s = 0;
@@ -129,7 +129,7 @@ export class EcuHarness {
     if (vt.intakePhaser) this.vva.intakeAdvance = toward(this.vva.intakeAdvance, out.vvtIntake);
     if (vt.exhaustPhaser) this.vva.exhaustRetard = toward(this.vva.exhaustRetard, out.vvtExhaust);
     // injectors (true hardware)
-    const period = 120 / Math.max(inp.rpm, 50);
+    const period = (60 * sim.geo.revsPerCycle) / Math.max(inp.rpm, 50);
     const hw = sim.cfg.injection.injector;
     const pMan = r ? r.pPlenumMean : inp.pAmb;
     const fuel: number[] = [];
@@ -137,7 +137,8 @@ export class EcuHarness {
     out.pw.forEach((pw, i) => {
       const m = injectedMass(hw, pw, period, inp.vbat, pMan, inp.pAmb, sim.fuel.density);
       fuel.push(pw > 0 ? m.mass * fuelFactor(this.faults, i) : 0);
-      injAngle.push(Math.max(m.pulse * 6 * inp.rpm, 1));
+      // pulse length in working-cycle degrees (shaft degrees / k, geometry.ts)
+      injAngle.push(Math.max((m.pulse * 6 * inp.rpm) / sim.geo.k, 1));
     });
     const ignite = this.faults.deadCoils.length ? out.ignite.map((on, i) => on && !this.faults.deadCoils.includes(i)) : out.ignite;
     const control: EngineControl = { fuel, injAngle, eoi: out.eoi, spark: out.spark, ignite };

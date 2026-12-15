@@ -72,6 +72,8 @@ export interface EcuConfig {
     afrStoich: number;
     /** fuel density as set in the ECU [kg/m³] */
     fuelDensity: number;
+    /** shaft revolutions per working cycle (four-stroke 2, two-stroke 1, Wankel 3) */
+    revsPerCycle?: number;
   };
   /** injector data as set in the ECU (may differ from the hardware!) */
   injector: {
@@ -272,6 +274,11 @@ export interface EcuEngineData {
   injectorFlow?: number;
   /** rev limit of the engine [1/min] (start of the soft limiter) */
   redline?: number;
+  /**
+   * shaft revolutions per working cycle of one cylinder (four-stroke 2, two-stroke 1,
+   * Wankel chamber 3): sets the cycle period of the fuel calculation
+   */
+  revsPerCycle?: number;
 }
 
 /**
@@ -292,6 +299,7 @@ export function ecuEngineData(cfg: EngineConfig): EcuEngineData {
     boosted: !!cfg.boost && cfg.boost.kind !== 'none',
     boostActuator: cfg.boost?.turbo.turbine.vtg ? 'vtg' : 'wastegate',
     redline: engineRedline(cfg),
+    revsPerCycle: makeGeometry(cfg.geometry).revsPerCycle,
   };
 }
 
@@ -527,7 +535,7 @@ export function defaultEcuConfig(engine?: EcuEngineData): EcuConfig {
   return {
     name: 'Basis-Kalibrierung',
     fuelMode: 'speedDensity',
-    engine: { boosted: turbo, cylDisplacement: e.cylDisplacement, nCyl: e.nCyl, afrStoich: e.afrStoich, fuelDensity: e.fuelDensity },
+    engine: { boosted: turbo, cylDisplacement: e.cylDisplacement, nCyl: e.nCyl, afrStoich: e.afrStoich, fuelDensity: e.fuelDensity, revsPerCycle: e.revsPerCycle ?? 2 },
     injector: { flowCcMin: e.injectorFlow ?? 250, refPressure: 300, fuelPressure: 300, regulator: 'manifold', pressureComp: true },
     closedLoop: { enabled: true, cltMin: 60, rpmMin: 600, rpmMax: e.redline ?? 7000, mapMax: 85, delay: 5, kp: 0.1, ki: 1.0, limit: 25, ltft: true, ltftRate: 0.2, ltftLimit: 20 },
     accel: { enabled: true, tpsDotMin: 20, decay: 0.25, decelPercent: 0, wallFilm: false },

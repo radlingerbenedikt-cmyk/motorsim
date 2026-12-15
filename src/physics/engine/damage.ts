@@ -68,7 +68,7 @@
  */
 import type { EngineResult } from './engineSim';
 import type { EngineConfig } from './config';
-import { makeGeometry } from './geometry';
+import { makeGeometry, meanPistonSpeed, type Geometry } from './geometry';
 
 export interface EngineLimits {
   /** piston crown melting temperature (Al-Si alloy, local) [K] */
@@ -311,7 +311,10 @@ export class DamageModel {
     this.mOsc = cfg.masses.piston + (1 - cfg.masses.conRodRotFraction) * cfg.masses.conRod;
     this.r = g.stroke / 2;
     this.lambdaRod = g.stroke / 2 / g.conRod;
+    this.geo = g;
   }
+
+  private geo: Geometry;
 
   private fail(component: ComponentId, cylinder: number, t: number, cause: string, values: Failure['values'], fatal: boolean) {
     const s = this.s;
@@ -341,7 +344,7 @@ export class DamageModel {
       const mapo = c.mapo;
       // 1) piston crown
       const fk = Math.min(1 + mapo / 2e5, 4);
-      const Qp = (c.Qwall * this.fPiston * fk) / Math.max(120 / rpm, 1e-3);
+      const Qp = (c.Qwall * this.fPiston * fk) / Math.max((60 * this.geo.revsPerCycle) / rpm, 1e-3);
       const Tss = Toil + Qp * this.Rp;
       const tau = L.pistonCapacity * this.Rp;
       if (s.pistonQ) s.pistonQ[i] = Qp;
@@ -461,7 +464,8 @@ export class DamageModel {
     s.oilVisc = oc.mu;
     const need = oilPressureNeed(rpm);
     // 10) wear rate
-    const cm = (this.cfg.geometry.stroke * rpm) / 30;
+    // mean piston speed (Wankel: rotor-flank sliding speed of the apex seals)
+    const cm = meanPistonSpeed(this.geo, rpm);
     const pMaxMean = r.cylinders.reduce((a, c) => a + (c ? c.pMax : 0), 0) / Math.max(n, 1);
     const film = Math.sqrt(((oc.mu / OIL_VISC_REF) * (Math.max(rpm, 1) / 3000)) / Math.max(pMaxMean / 60e5, 0.3));
     const pr = need > 0 ? oc.p / need : 9;

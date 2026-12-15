@@ -16,6 +16,7 @@ import type { ValveInput } from './cam';
 import { DEFAULT_EXHAUST_FLOW, DEFAULT_INTAKE_FLOW } from './flow';
 import { DEFAULT_FRICTION, type FrictionInput } from './friction';
 import { layoutPreset, type LayoutInput } from './layout';
+import { DEFAULT_ROTARY_PORTS, DEFAULT_TWO_STROKE, type RotaryPortsInput, type TwoStrokeInput } from './ports';
 import type { ValveSpringInput, VvaInput, VvaState } from './valvetrain';
 
 export interface PipeInput {
@@ -183,6 +184,10 @@ export interface EngineConfig {
   friction: FrictionInput;
   injection: InjectionInput;
   fuelId: string;
+  /** two-stroke ports and crankcase (used with geometry.kinematics = 'crank2') */
+  twoStroke: TwoStrokeInput;
+  /** Wankel ports (used with geometry.kinematics = 'rotary') */
+  rotaryPorts: RotaryPortsInput;
 }
 
 export interface Ambient {
@@ -297,7 +302,11 @@ export function defaultEngine(): EngineConfig {
       compressionRatio: 11.0,
       headAreaFactor: 1.2,
       pistonAreaFactor: 1.05,
+      kinematics: 'crank4',
+      rotary: { e: 0.015, R: 0.105, b: 0.08 },
     },
+    twoStroke: { ...DEFAULT_TWO_STROKE },
+    rotaryPorts: { ...DEFAULT_ROTARY_PORTS },
     masses: { piston: 0.36, conRod: 0.48, conRodRotFraction: 0.67, rotBalance: 0.5, crankJ: 0.06, flywheelJ: 0.10 },
     intakeValve,
     exhaustValve,
@@ -513,6 +522,9 @@ export function normalizeConfig(c: unknown): EngineConfig {
  */
 export function engineRedline(cfg: EngineConfig): number {
   if (cfg.redlineRpm && cfg.redlineRpm > 0) return cfg.redlineRpm;
+  const kin = cfg.geometry.kinematics ?? 'crank4';
+  // Wankel: apex-seal speed rather than piston speed; ≈ 9000 1/min for 13B-size rotors
+  if (kin === 'rotary') return 9000;
   const n = (20 * 60) / (2 * cfg.geometry.stroke);
-  return Math.min(Math.max(Math.round(n / 100) * 100, 3000), 9500);
+  return Math.min(Math.max(Math.round(n / 100) * 100, 3000), kin === 'crank2' ? 13000 : 9500);
 }

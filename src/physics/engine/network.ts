@@ -126,6 +126,16 @@ export interface InertialLink {
   observe: boolean;
 }
 
+/** state of the gas actually leaving a node through a link (stratified donor) */
+export interface DonorOverride {
+  y: Composition;
+  /** burned-gas tracer fraction */
+  yb: number;
+  /** specific absolute enthalpy [J/kg] */
+  h: number;
+  th: MixThermo;
+}
+
 export interface OrificeLink {
   kind: 'orifice';
   a: GasNode;
@@ -135,6 +145,12 @@ export interface OrificeLink {
   cdaRev: number;
   mdot: number;
   observe: boolean;
+  /**
+   * optional composition of the gas leaving node a through this link when it differs
+   * from the node mean (two-stroke scavenging: the exhaust port sees burned gas first;
+   * ports.ts). null/undefined: perfectly mixed donor.
+   */
+  donor?: (() => DonorOverride | null) | null;
 }
 
 /**
@@ -490,12 +506,14 @@ export class GasNetwork {
       // machine work enters with the flow a → b (shaft power = ṁ·w)
       const wk = l.kind === 'machine' && l.mdot > 0 ? l.w * dm : 0;
       this.wShaft += wk;
-      const dU = from.h * dm + wk;
-      const y = from.y;
-      const dmb = from.yb * dm;
-      const tl = from.th.low;
-      const th = from.th.high;
-      const tR = from.th.R;
+      const ov = l.kind === 'orifice' && l.donor && from === l.a ? l.donor() : null;
+      const dU = (ov ? ov.h : from.h) * dm + wk;
+      const y = ov ? ov.y : from.y;
+      const dmb = (ov ? ov.yb : from.yb) * dm;
+      const tth = ov ? ov.th : from.th;
+      const tl = tth.low;
+      const th = tth.high;
+      const tR = tth.R;
       if (from.kind !== 'boundary') {
         for (let i = 0; i < NSPEC; i++) from.m[i] -= y[i] * dm;
         from.mb -= dmb;

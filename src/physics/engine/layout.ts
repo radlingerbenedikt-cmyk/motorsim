@@ -225,6 +225,50 @@ export function firingAngles(l: LayoutInput): FiringResult {
   };
 }
 
+/**
+ * Firing angles in WORKING-CYCLE degrees (geometry.ts) for any kinematics (Phase 6):
+ *  - four-stroke: firingAngles() (cycle angle = crank angle);
+ *  - two-stroke: every TDC is a firing TDC, cycle angle = 2 · crank angle after cylinder 1;
+ *  - Wankel: the "cylinders" are the chambers, three per rotor (rotor = ⌊i/3⌋, its phase
+ *    from the throw of its eccentric); chamber j of a rotor fires 360°·j shaft after the
+ *    first, cycle angle = shaft angle / 1.5.
+ */
+export function cycleFiringAngles(l: LayoutInput, kin: 'crank4' | 'crank2' | 'rotary'): FiringResult {
+  if (kin === 'crank4') return firingAngles(l);
+  const n = l.cylinders.length;
+  const tdc = l.cylinders.map((c) => wrap360(l.bankAngles[c.bank] - c.throw));
+  let shaft: number[];
+  let period: number;
+  if (kin === 'crank2') {
+    shaft = tdc.map((t) => wrap360(t - tdc[0]));
+    period = 360;
+  } else {
+    if (n % 3 !== 0) return { fireAngles: new Array<number>(n).fill(NaN), intervals: [], valid: false, message: 'Kreiskolben: drei Kammern je Läufer' };
+    shaft = tdc.map((_, i) => {
+      const r0 = 3 * Math.floor(i / 3);
+      return (((tdc[r0] - tdc[0] + 360 * (i % 3)) % 1080) + 1080) % 1080;
+    });
+    period = 1080;
+  }
+  const rel = shaft.map((a) => (a * 720) / period);
+  const sorted = [...rel].sort((a, b) => a - b);
+  const intervals = sorted.map((a, k) => (k + 1 < n ? sorted[k + 1] : sorted[0] + 720) - a);
+  return { fireAngles: rel, intervals: n === 1 ? [720] : intervals, valid: true, message: '' };
+}
+
+/** Wankel layout: `rotors` rotors, eccentrics 360°/rotors apart, three chambers each. */
+export function rotaryLayout(rotors: number, spacing = 0.1): LayoutInput {
+  const cylinders: CylinderPlacement[] = [];
+  for (let r = 0; r < rotors; r++) for (let j = 0; j < 3; j++) cylinders.push({ bank: 0, z: r, throw: wrap360(-(360 / rotors) * r) });
+  return {
+    type: rotors >= 2 ? 'R2' : 'R1',
+    bankAngles: [0],
+    cylinders,
+    firingOrder: cylinders.map((_, i) => i + 1),
+    spacing,
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* Free mass forces and moments                                        */
 /* ------------------------------------------------------------------ */

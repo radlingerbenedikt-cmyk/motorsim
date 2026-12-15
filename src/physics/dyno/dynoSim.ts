@@ -519,6 +519,8 @@ export class DynoSim {
   private energy = { engine: 0, losses: 0, brake: 0, ke0: 0 };
   readonly Je: number;
   readonly Vd: number;
+  /** shaft revolutions per working cycle (geometry.ts) */
+  readonly rpc: number;
   private readonly i: number;
   private readonly eta: number;
   private readonly Fz: number;
@@ -587,7 +589,10 @@ export class DynoSim {
       this.harness = new EcuHarness(e, !starting, this.throttle, dyno.faults);
     }
     this.Je = cfg.masses.crankJ + cfg.masses.flywheelJ;
-    this.Vd = makeGeometry(cfg.geometry).Vd * cfg.layout.cylinders.length;
+    const geo = makeGeometry(cfg.geometry);
+    this.Vd = geo.Vd * cfg.layout.cylinders.length;
+    // shaft revolutions per working cycle: four-stroke 2, two-stroke 1, Wankel chamber 3
+    this.rpc = geo.revsPerCycle;
     const v = dyno.vehicle;
     this.i = totalRatio(v);
     this.eta = drivetrainEfficiency(v);
@@ -879,7 +884,7 @@ export class DynoSim {
       this.sim.setOperatingPoint({ ...this.engineOp(rpm0), lambda: lookup(tb.lambda, inp), sparkAdvance: lookup(tb.ign, inp) });
       r = this.sim.runToSteadyState(false);
       for (let k = 0; k < 10; k++) {
-        h.apply(this.sim, r, this.harnessInputs(rpm0, 120 / rpm0), k === 0);
+        h.apply(this.sim, r, this.harnessInputs(rpm0, (60 * this.rpc) / rpm0), k === 0);
         this.sim.setOperatingPoint(this.engineOp(rpm0));
         r = this.sim.runCycle(false);
       }
@@ -1140,7 +1145,7 @@ export class DynoSim {
     if (dm && !this.starterOn) {
       const nFail = dm.s.failures.length;
       const turboMax = r.boost ? r.boost.turbos.map((u) => u.rpmMax) : [];
-      dm.update(r, rpmE, (120 / Math.max(rpmE, 50)) * this.timeLapse, this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
+      dm.update(r, rpmE, ((60 * this.rpc) / Math.max(rpmE, 50)) * this.timeLapse, this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
       if (dm.s.failures.length > nFail) this.sim.applyDamage(dm.s.leaks, dm.s.turboSeized);
       if (dm.s.dead) {
         const f = dm.s.failures[dm.s.failures.length - 1];
@@ -1152,7 +1157,7 @@ export class DynoSim {
     // starter motor (idle/start mode): linear characteristic
     const Tst = this.starterOn ? Math.max(STARTER.T0 * (1 - rpmE / STARTER.n0), 0) : 0;
     const Te = r.torque + Tst;
-    const Dt = (4 * Math.PI) / Math.max(this.engineOmega(), 1);
+    const Dt = (2 * Math.PI * this.rpc) / Math.max(this.engineOmega(), 1);
     this.lastDt = Dt;
     const nSub = Math.max(Math.ceil(Dt / 0.001), 4);
     const h = Dt / nSub;
@@ -1201,8 +1206,8 @@ export class DynoSim {
       Tmeas = NaN;
     }
     // thermal model: heat flows of the cycle just simulated
-    const qWall = r.Qwall * (rpmE / 120);
-    const pFric = (r.fmep * this.Vd * rpmE * W) / (4 * Math.PI);
+    const qWall = r.Qwall * (rpmE / (60 * this.rpc));
+    const pFric = (r.fmep * this.Vd * rpmE * W) / (2 * Math.PI * this.rpc);
     const air = this.chassis ? { kind: 'vehicle' as const, airSpeed: this.omega * d.roller.radius, Tamb: this.op.ambient.T } : { kind: 'dyno' as const };
     // time lapse: the thermal masses integrate k·Dt in sub-steps of ≤ 1 s (explicit Euler,
     // shortest time constant ≈ 10 s)
@@ -1335,8 +1340,8 @@ export class DynoSim {
       pExh: r ? r.pExhMean / 1e5 : NaN,
       egt: r ? r.Texh - 273.15 : NaN,
       egtValve: r ? r.TexhValve - 273.15 : NaN,
-      airFlow: r ? r.mAir * (rpmTrue / 120) * 3600 : NaN,
-      fuelFlow: r ? r.mFuel * (rpmTrue / 120) * 3600 : NaN,
+      airFlow: r ? r.mAir * (rpmTrue / (60 * this.rpc)) * 3600 : NaN,
+      fuelFlow: r ? r.mFuel * (rpmTrue / (60 * this.rpc)) * 3600 : NaN,
       bsfc: r ? r.bsfc : NaN,
       volEff: r ? r.volEff : NaN,
       pMax: r ? r.pMax / 1e5 : NaN,
@@ -1461,7 +1466,7 @@ export class DynoSim {
     const lamT = m(a.lamT);
     const rpm = m(a.rpm);
     const powerW = m(a.P) * 1000;
-    const fuelKgS = m(a.fuel) * (rpm / 120);
+    const fuelKgS = m(a.fuel) * (rpm / (60 * this.rpc));
     let corr = NaN;
     const h = this.harness;
     if (h && this.tunedId && this.hits && this.corrSum && reached && Number.isFinite(lam) && lam > 0.5 && lam < 2 && Number.isFinite(lamT)) {
@@ -1504,7 +1509,7 @@ export class DynoSim {
 
   private makePoint(rpm: number, torque: number, power: number, torqueTrue: number, powerTrue: number, wheelPower: number, speed: number, fuelFlow: number, rpmTrue: number): DynoPoint {
     // q = fuel mass per cycle per litre swept volume [mg/(l·cycle)]
-    const q = rpmTrue > 0 ? ((fuelFlow / 3600) * 1e6) / (rpmTrue / 120) / (this.Vd * 1000) : NaN;
+    const q = rpmTrue > 0 ? ((fuelFlow / 3600) * 1e6) / (rpmTrue / (60 * this.rpc)) / (this.Vd * 1000) : NaN;
     return { rpm, torque, power, torqueTrue, powerTrue, wheelPower, lossPower: NaN, q, speed };
   }
 

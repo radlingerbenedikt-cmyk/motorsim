@@ -8,7 +8,8 @@
  * 1. Air mass per cylinder and cycle (load model), selectable:
  *    Speed-Density:  m_L = VE(n, p_MAP) · p_MAP · V_Zyl / (R_L · T_Ladung)
  *    Alpha-N:        m_L = VE_αN(n, α_DK) · p_baro · V_Zyl / (R_L · T_Ladung) · k_baro
- *    MAF:            m_L = ṁ_LMM · 120 / (n · z)        (ṁ_LMM from the sensor curve)
+ *    MAF:            m_L = ṁ_LMM · 60·i / (n · z)       (ṁ_LMM from the sensor curve; i = revolutions
+ *                                                      per working cycle: 2 four-stroke, 1 two-stroke)
  *    R_L = 287.05 J/(kg K); charge temperature (blend of intake air and coolant,
  *    MoTeC/Haltech "charge temperature estimation"):
  *    T_Ladung = T_Ansaug + k(ṁ)·(T_Kühlmittel − T_Ansaug)
@@ -285,8 +286,9 @@ export class StandaloneEcu {
     const rpm = Math.max(s.rpm, 50);
     // MAF: needed first for the charge temperature blend in every mode
     const mafKgH = lookup(T.mafCal, { mafVolt: s.mafVolt });
-    const prelimAir = c.fuelMode === 'maf' ? (mafKgH / 3600) * (120 / (rpm * z)) : 0;
-    const blendFlow = (airPerCyl: number) => airPerCyl * z * (rpm / 120) * 3600;
+    const rev = 60 * (c.engine.revsPerCycle ?? 2);
+    const prelimAir = c.fuelMode === 'maf' ? (mafKgH / 3600) * (rev / (rpm * z)) : 0;
+    const blendFlow = (airPerCyl: number) => airPerCyl * z * (rpm / rev) * 3600;
     const chargeT = (flow: number) => {
       if (!c.chargeTemp.enabled) return s.iat;
       const k = lookup(T.chargeBlend, { airflow: flow }) / 100;
@@ -355,7 +357,7 @@ export class StandaloneEcu {
     const st = this.st;
     const z = Math.max(c.engine.nCyl, 1);
     const rpm = s.rpm;
-    const cyclePeriod = 120 / Math.max(rpm, 50);
+    const cyclePeriod = (60 * (c.engine.revsPerCycle ?? 2)) / Math.max(rpm, 50);
 
     // ---- states ----
     st.cranking = rpm < c.cranking.rpmMax;
