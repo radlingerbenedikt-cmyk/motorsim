@@ -260,6 +260,12 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
 - **Skins**: Nacht (Standard), Carbon/Rot, Racing Green, OEM Blau, Violett/Lime, Hoher Kontrast, Hell
   (Werkstatt). Auswahl oben rechts; sie wird gespeichert.
 
+### Lernen: Berater, Wissen und Tuning-Kurs
+
+- **Berater „Stellschrauben“** (`src/physics/tuning/advisor.ts`): wertet live (Prüfstand, ECU-Ansicht, Dashboard-Kachel) bzw. nach dem Lauf die Messkanäle aus. Regeln für Klopfen, Kolben, Abgas vor Turbine/Auslassventil, mageres Gemisch, Lambda-Abweichung, Tastverhältnis, Ladedruck zu niedrig/hoch, Laderdrehzahl, Pumpgrenze, Ladeluft, Öl, Öldruck und Kühlmittel. Jede Meldung sagt, was gemessen wurde, warum es passiert, und nennt die Stellschrauben mit Richtung und Betrag („In der Zelle 4000 1/min / 180 kPa 2 ° zurücknehmen“). Die Knöpfe springen direkt ins passende Kennfeld bzw. in den Motor-Builder.
+- **Wissen** (`src/physics/tuning/knowledge.ts`): Erklärungen zu Zündwinkel, Klopfen, Lambda, Füllung/VE, Einspritzventilen, Ladedruck und Wastegate-Regelung, Lader, Downpipe, Ladeluftkühler (Wirkungsgrad, Druckverlust, Volumen), Spülung, Abgas- und Kolbentemperatur, Öl. Jeweils mit Faustregeln und dem Ort der Einstellung in der App.
+- **Tuning-Kurs** (Reiter „Tuning-Kurs“, `src/physics/tuning/course.ts`): sechs geführte Lektionen am Kursmotor (2,0 l Turbo, 440er Ventile, 0,8 bar Serie): Grundlagen (Zündung früher/später, mager unter Ladedruck), Stage 1 (nur Software), Stage 2 (Downpipe + großer Ladeluftkühler), größerer Lader + Einspritzventile (inkl. dem typischen Fehler „Ventile getauscht, ECU-Daten nicht“), Spülung/Nockenwelle, Thermik im Dauerlauf. Jeder Schritt erklärt, gibt eine Aufgabe und prüft nach der Messung automatisch: Der Kurs merkt sich, mit welchem Stand gemessen wurde, vergleicht mit dem Referenzlauf der Lektion und nennt Ziele wie Klopfrücknahme, Temperatur vor Turbine, Tastverhältnis und Laderdrehzahl. Der Fortschritt bleibt im Browser gespeichert.
+
 ### Bekannte Grenzen (bewusst, werden in späteren Phasen geschlossen)
 
 - Keine Dissoziation im verbrannten Gas: Die Spitzentemperatur der verbrannten Zone liegt um ≈ 100–150 K zu hoch,

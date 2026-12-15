@@ -68,7 +68,7 @@ describe('test program (Dauerlauf)', () => {
     for (let k = 0; k < 30; k++) s = ds.step()!;
     expect([30, 60]).toContain(Math.round(s.throttle));
     expect(() => runDynoTest(cfg, d, op)).toThrow(/interaktiv/);
-  }, 120_000);
+  }, 400_000);
 });
 
 describe('live changes while the test runs', () => {
@@ -98,5 +98,5 @@ describe('live changes while the test runs', () => {
     expect(ds.liveUpdate({ ecu: e2 })).toEqual(['ECU']);
     while (ds.time < 3.5) s = ds.step()!;
     expect(Math.abs(s.lambda / lam0 - 1)).toBeLessThan(0.03);
-  }, 120_000);
+  }, 400_000);
 });

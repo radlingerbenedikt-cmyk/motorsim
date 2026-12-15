@@ -9,6 +9,7 @@ import { DashboardView } from './ui/views/DashboardView';
 import { EcuView } from './ui/views/EcuView';
 import { ValidationView } from './ui/views/ValidationView';
 import { TrainingView } from './ui/views/TrainingView';
+import { CourseView } from './ui/views/CourseView';
 import { setTheme, THEMES, useTheme } from './ui/theme';
 
 const TABS: { id: Tab; label: string }[] = [
@@ -19,6 +20,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'dyno', label: 'Prüfstand' },
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'training', label: 'Training' },
+  { id: 'course', label: 'Tuning-Kurs' },
   { id: 'validation', label: 'Validierung' },
 ];
 
@@ -26,7 +28,7 @@ export default function App() {
   const { tab, set, progress, error, busy } = useStore();
   // phone/tablet: the parameter sidebar is a drawer over the content (desktop: column on the left)
   const [drawer, setDrawer] = useState(false);
-  const hasSidebar = tab !== 'ecu' && tab !== 'training' && tab !== 'dashboard';
+  const hasSidebar = tab !== 'ecu' && tab !== 'training' && tab !== 'dashboard' && tab !== 'course';
   return (
     <div className="flex h-[100dvh] flex-col bg-slate-950 text-slate-100">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-800 bg-slate-900 px-2 py-1.5 md:flex-nowrap md:px-4 md:py-2">
@@ -96,6 +98,7 @@ export default function App() {
           {tab === 'dyno' && <DynoView />}
           {tab === 'dashboard' && <DashboardView />}
           {tab === 'training' && <TrainingView />}
+          {tab === 'course' && <CourseView />}
           {tab === 'validation' && <ValidationView />}
         </main>
       </div>

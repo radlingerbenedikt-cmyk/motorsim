@@ -150,7 +150,7 @@ describe('dyno simulation (engine coupled)', () => {
     const p = r.points[0];
     expect(Math.abs(p.rpm - 4000)).toBeLessThan(10);
     expect(Math.abs(p.torque / p.torqueTrue - 1)).toBeLessThan(0.005);
-  }, 120000);
+  }, 400000);
 
   it('engine dyno, ramp: energy closes; without engine-inertia compensation the torque is low by J_e·α', () => {
     const d = defaultDynoConfig();

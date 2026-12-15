@@ -9,6 +9,7 @@ import { ProgramEditor } from '../components/ProgramEditor';
 import { MapEditor } from '../components/MapEditor';
 import { EcuLivePanel } from '../components/EcuLivePanel';
 import { LiveBadge } from '../components/LiveBadge';
+import { AdvisorPanel } from '../components/AdvisorPanel';
 import { commitTable } from '../ecuActions';
 import { startDyno, stopDyno } from '../dynoActions';
 import { liveAxisInputs } from '../ecuLive';
@@ -541,6 +542,8 @@ export function DashboardView() {
         return <EcuLivePanel />;
       case 'temps':
         return <TempsW />;
+      case 'advisor':
+        return <AdvisorPanel compact />;
     }
   };
 

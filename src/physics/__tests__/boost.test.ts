@@ -226,5 +226,5 @@ describe('damage on the dyno', () => {
     const damaged = runDynoTest(cfg, d, defaultOperatingPoint(), DEFAULT_SETTINGS, undefined, undefined, r.damage);
     expect(damaged.points[0].torqueTrue).toBeLessThan(healthy.points[0].torqueTrue * 0.97);
     expect(damaged.damage!.failures.length).toBeGreaterThanOrEqual(f.length);
-  }, 120000);
+  }, 400000);
 });

@@ -13,6 +13,7 @@ import { Gauge } from '../components/Gauge';
 import { ParamField } from '../components/ParamField';
 import { Tip } from '../components/Tip';
 import { OperatorPanel } from '../components/OperatorPanel';
+import { AdvisorPanel } from '../components/AdvisorPanel';
 import { ProgramEditor } from '../components/ProgramEditor';
 import { PROGRAM_PRESETS, type ProgramInput } from '../../physics/dyno/dynoSim';
 import { setPath, U, type ParamDef, type Unit } from '../params';
@@ -968,6 +969,9 @@ export function DynoView() {
         </div>
         <div className="panel">
           <Instruments />
+        </div>
+        <div className="panel">
+          <AdvisorPanel />
         </div>
         <LiveCharts />
         {dynoResult && !dynoRunning && (

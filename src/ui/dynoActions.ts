@@ -1,4 +1,5 @@
 import { useStore } from '../state/store';
+import { runSig } from '../physics/tuning/course';
 import { simClient } from '../worker/client';
 import { runDb, type StoredRun } from '../storage/db';
 import { DYNO_CHANNELS, LIVE_ENGINE_KEYS, type DynoChannel, type LiveUpdate, type ManualControl } from '../physics/dyno/dynoSim';
@@ -11,7 +12,7 @@ export async function startDyno() {
   if (s.dynoRunning || s.busy) return;
   const live = Object.fromEntries(DYNO_CHANNELS.map((c) => [c.key, [] as number[]])) as unknown as Record<DynoChannel, number[]>;
   s.set({ dynoRunning: true, busy: true, error: null, ecuLive: null, dynoLive: live, dynoLast: null, dynoResult: null, dynoStatus: { message: 'Motor wird auf Startdrehzahl gebracht …', fraction: 0 } });
-  s.set({ pedalOverride: false });
+  s.set({ pedalOverride: false, dynoRunSig: runSig(s.cfg, s.ecu, s.dyno) });
   if (s.dyno.test.mode === 'manual') s.set({ pedal: Math.round(s.dyno.test.throttle * 100) });
   const unsubscribe = watchLiveChanges();
   try {

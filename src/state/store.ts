@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { RunSig, RunSummary } from '../physics/tuning/course';
 import {
   defaultEngine,
   defaultOperatingPoint,
@@ -17,7 +18,35 @@ import type { StoredEcu, StoredRun } from '../storage/db';
 import { defaultEcuConfig, ecuEngineData, type EcuConfig, type TableId } from '../physics/ecu/config';
 import type { EcuTable } from '../physics/ecu/tables';
 
-export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'dashboard' | 'training' | 'validation';
+export interface CourseProgress {
+  lesson: string | null;
+  /** current step index per lesson */
+  step: Record<string, number>;
+  /** passed steps: "lesson/step" */
+  done: string[];
+  /** reference run per lesson */
+  base: Record<string, RunSummary>;
+}
+
+const COURSE_KEY = 'motorsim.course.v1';
+function loadCourseProgress(): CourseProgress {
+  const empty: CourseProgress = { lesson: null, step: {}, done: [], base: {} };
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(COURSE_KEY) : null;
+    return raw ? { ...empty, ...(JSON.parse(raw) as CourseProgress) } : empty;
+  } catch {
+    return empty;
+  }
+}
+export function saveCourseProgress(c: CourseProgress) {
+  try {
+    localStorage.setItem(COURSE_KEY, JSON.stringify(c));
+  } catch {
+    /* ignore */
+  }
+}
+
+export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'dashboard' | 'training' | 'course' | 'validation';
 
 /** running training scenario (Phase 7) */
 export interface TrainingState {
@@ -97,6 +126,10 @@ interface State {
   pedalSpring: boolean;
   /** test program: the operator's pedal overrides the programmed pedal */
   pedalOverride: boolean;
+  /** set-up fingerprint of the running / last run (tuning course) */
+  dynoRunSig: RunSig | null;
+  /** tuning course: current lesson, step and progress (persisted) */
+  course: CourseProgress;
   set: (p: Partial<State>) => void;
 }
 
@@ -141,5 +174,7 @@ export const useStore = create<State>((set) => ({
   pedal: 100,
   pedalSpring: false,
   pedalOverride: false,
+  dynoRunSig: null,
+  course: loadCourseProgress(),
   set: (p) => set(p),
 }));

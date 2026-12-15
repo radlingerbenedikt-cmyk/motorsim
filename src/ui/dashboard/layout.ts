@@ -2,7 +2,7 @@ import type { DynoChannel } from '../../physics/dyno/dynoSim';
 import type { TableId } from '../../physics/ecu/config';
 
 /** widget kinds of the user dashboard */
-export type WidgetKind = 'gauge' | 'value' | 'trend' | 'operator' | 'control' | 'program' | 'map' | 'ecuLive' | 'temps';
+export type WidgetKind = 'gauge' | 'value' | 'trend' | 'operator' | 'control' | 'program' | 'map' | 'ecuLive' | 'temps' | 'advisor';
 
 export interface Widget {
   id: string;
@@ -41,6 +41,7 @@ export const WIDGET_NAMES: Record<WidgetKind, string> = {
   map: 'ECU-Kennfeld (live)',
   ecuLive: 'ECU live: was & warum',
   temps: 'Bauteiltemperaturen',
+  advisor: 'Berater: Stellschrauben',
 };
 
 const DEFAULT_SIZE: Record<WidgetKind, [number, number]> = {
@@ -53,6 +54,7 @@ const DEFAULT_SIZE: Record<WidgetKind, [number, number]> = {
   map: [6, 6],
   ecuLive: [3, 8],
   temps: [3, 3],
+  advisor: [3, 6],
 };
 
 let seq = 0;
@@ -86,13 +88,14 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
         W('gauge', 3, 3, { ch: 'oil' }),
         W('program', 3, 5),
         W('trend', 6, 5, { chs: ['pistonTemp', 'valveTemp', 'oil', 'coolant'], win: 0 }),
-        W('temps', 3, 5),
+        W('advisor', 3, 5),
         W('operator', 3, 4),
         W('trend', 6, 4, { chs: ['rpm', 'pedal', 'torqueMeas'], win: 120 }),
         W('value', 3, 1, { ch: 'progTime' }),
         W('value', 3, 1, { ch: 'oilPressure' }),
         W('value', 3, 1, { ch: 'egt' }),
         W('value', 3, 1, { ch: 'bsfc' }),
+        W('temps', 3, 4),
       ],
     }),
   },
@@ -104,7 +107,8 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
       widgets: [
         W('operator', 3, 4),
         W('map', 6, 7, { table: 've' }),
-        W('ecuLive', 3, 10),
+        W('advisor', 3, 5),
+        W('ecuLive', 3, 5),
         W('control', 3, 3),
         W('gauge', 2, 3, { ch: 'rpm' }),
         W('gauge', 2, 3, { ch: 'lambda', min: 0.7, max: 1.3 }),

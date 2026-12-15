@@ -3,6 +3,7 @@ import { useStore } from '../../state/store';
 import { MapEditor } from '../components/MapEditor';
 import { EcuLivePanel } from '../components/EcuLivePanel';
 import { LiveBadge } from '../components/LiveBadge';
+import { AdvisorPanel } from '../components/AdvisorPanel';
 import { liveAxisInputs } from '../ecuLive';
 import { Tip } from '../components/Tip';
 import { CUT_MODE_NAMES, FUEL_MODE_NAMES, TABLE_GROUPS, type CutMode, type EcuConfig, type FuelMode } from '../../physics/ecu/config';
@@ -218,6 +219,9 @@ export function EcuView() {
 
       {/* live + settings */}
       <aside className="shrink-0 overflow-y-auto border-t border-slate-800 md:w-80 md:border-l md:border-t-0 bg-slate-900/50 p-3 text-xs">
+        <div className="mb-4">
+          <AdvisorPanel />
+        </div>
         <EcuLivePanel />
         <EcuSettings ecu={ecu} />
       </aside>
