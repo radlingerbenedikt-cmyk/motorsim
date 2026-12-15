@@ -236,6 +236,11 @@ npm run build      # Produktions-Build nach dist/
   | VW 1.9 SDI (AQM), Saugdiesel | Golf IV SDI | 50 kW / 133 Nm (EWG) | 51,2 kW / 132 Nm | +2,5 % / −0,4 % |
   | Yamaha RD 350 LC (4L0), Zweitakt-Twin | RD 350 LC | 34,6 kW / 40 Nm (DIN) | 33,6 kW / 41 Nm | −3,0 % / +3,6 % |
   | Mazda 13B, Zweischeiben-Wankel 2 × 654 cm³ | RX-7 (FC) | 109 kW / 187 Nm (SAE) | 107,7 kW / 193 Nm | −1,2 % / +3,2 % |
+  | BMW M52B28, 2,8 l R6 Einlass-VANOS | 328i (E36) | 142 kW / 280 Nm (EWG) | 148,5 kW / 266 Nm | +4,6 % / −4,9 % |
+  | BMW N55B30T0, 3,0 l R6 Twin-Scroll-Turbo | M2 (F87) | 272 kW / 465 Nm (EWG) | 273,5 kW / 474 Nm | +0,6 % / +2,0 % |
+  | BMW B58B30M1, 3,0 l R6 Twin-Scroll-Turbo | M340i (G20) | 275 kW / 500 Nm (EWG) | 284,4 kW / 486 Nm | +3,4 % / −2,9 % |
+  | BMW S58B30T0, 3,0 l R6 Biturbo | M3 Competition (G80) | 375 kW / 650 Nm (EWG) | 388,4 kW / 647 Nm | +3,6 % / −0,5 % |
+  | Formel-1-V10 3,0 l (typische Werte 2004/05) | – | ≈ 690 kW / ≈ 370 Nm (Fachpresse) | 570 kW / 297 Nm | −17,4 % / −19,7 % (Band ±25 %) |
 
   Veröffentlicht sind Bohrung, Hub, Verdichtung, Bauform, Ventiltrieb und – teilweise – Ventilgrößen. Was die
   Hersteller nicht veröffentlichen (Kanaldurchfluss, Nockendaten, Rohrlängen, VANOS-/Ladedruck-Sollwerte), ist
@@ -249,7 +254,7 @@ npm run build      # Produktions-Build nach dist/
   (`src/physics/ecu/faults.ts`): Die ECU rechnet weiter mit ihrer Abstimmung, die Symptome (Gemischabweichung,
   Adaption, Klopfrücknahme, Aussetzer, Leistungsverlust) entstehen aus der Physik. Diagnose aus einer Liste,
   Hinweise auf Abruf, Punktewertung und Erklärung Ursache → Physik → Symptom → Werkstattprüfung.
-- **Validierung**: Volllastkurven der acht Serienmotoren gegen Herstellerangaben (±8 %), Hubraum aus
+- **Validierung**: Volllastkurven der dreizehn Serienmotoren gegen Herstellerangaben (±8 %; Formel-1-V10 ±25 %, siehe unten), Hubraum aus
   Bohrung/Hub, klopffreie Werks-Zündwinkel; Fehlerbilder: Sensorfehler wirken nur auf die ECU-Sicht, tote
   Zündspule kostet am Prüfstand etwa einen Zylinder, verstopfter Kat/Luftfilter und versetzte Steuerzeiten
   zeigen das Lehrbuch-Symptom.
@@ -276,8 +281,14 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
 - **Live-Änderungen**: Während einer Messung gehen Änderungen nach 150 ms an den laufenden Motor.
   - ECU: alle Kennfelder und Einstellungen (die gelernte Adaption bleibt erhalten).
   - Motor: Einspritzventile (z. B. Durchfluss), Verbrennung, Wärmeübergang, Reibung und Grenzwerte.
-  - Geometrie, Ventile, Rohre, Aufladung und Kraftstoff wirken erst bei der nächsten Messung; ein
-    Hinweis sagt das.
+  - Alle übrigen Motordaten – Bohrung, Hub, Pleuel, Verdichtung, Ventile und Nocken, Saug- und Abgasrohre,
+    Aufladung, Massen, Kraftstoff – wirken ebenfalls im Lauf (nach 400 ms): Der Gasnetz-Kern wird zwischen
+    zwei Arbeitsspielen neu aufgebaut und läuft vier Arbeitsspiele am aktuellen Betriebspunkt ein. Drehzahl,
+    Bremse, Kühlmittel- und Öltemperatur, ECU-Zustand, Schäden und Prüfprogramm laufen weiter. Die ECU wird
+    dabei nicht angepasst – wie am echten Motor nach einem Umbau ohne Neuabstimmung (z. B. mehr Hubraum →
+    magerer, bis die Adaption oder der Abstimmer nachzieht). Die Schwungmasse geht in die Energiebilanz und
+    den Drehzahlregler ein. Nur Zylinderzahl und Bauart (Viertakt/Zweitakt/Wankel) brauchen eine neue
+    Messung; ein Hinweis sagt das.
 - **Dashboard** (Reiter): frei zusammenstellbares 12-Spalten-Raster für große und breite Bildschirme
   (Vollbild-Taste). Auf dem Handy werden die Widgets zweispaltig gestapelt.
   - Widgets: Rundinstrument und Digitalanzeige je Messkanal, Zeitverlauf (bis 5 Kanäle, Zeitfenster
@@ -348,6 +359,14 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
   Motor mit zu großem Verdichter.
 - Schadensmodell: konzentrierte Bauteiltemperaturen und Miner-Summen mit geschätzten Konstanten (offen in
   `docs/physik-annahmen.md`); kein Rissfortschritt, keine Verschleißgeschichte über Stunden.
+- Formel-1-V10: Abmessungen und Leistung sind keine Herstellerangaben, sondern typische Werte der Fachpresse.
+  Das Modell erreicht ≈ 570 kW statt ≈ 690 kW: Der Liefergrad bleibt bei ≈ 0,95–1,0, weil Staudruck der Airbox,
+  variable Trichterlängen und die abgestimmten Einzeltrichter (hier ein Ersatzsaugrohr) fehlen. Real liegen
+  diese Motoren bei ≈ 1,1–1,2. Bis 19 000 1/min rechnet der Kern stabil; Ventiltrieb starr (pneumatische Federn).
+- Turbomotoren (TFSI, N55, B58, S58): Der Ladedruck-Sollwert ist Kalibriergröße. Das Klopfmodell lässt bei Super
+  Plus etwas frühere Zündung zu als die Serie, deshalb reichen im Modell ≈ 0,5–0,75 bar (N55/B58) bzw. ≈ 1,0–1,3 bar
+  (S58) statt der realen ≈ 0,8–1,7 bar für das Serienmoment. N55/B58/S58 spritzen wie die Serie direkt in den
+  Ansaughub ein (Einspritzende > 360 °KW v. LOT), damit beim Spülen kein Kraftstoff in den Auspuff geht.
 - Serienmotoren: Die Abweichungen sind nicht gleich verteilt. Motoren mit sehr hohem Saugmotor-Mitteldruck
   (BMW S54: 14,1 bar) liegen am unteren Rand des ±8-%-Bandes; die Resonanzaufladung realer Hochleistungs-Saugmotoren
   bildet das Modell mit geschätzten Rohrlängen nicht vollständig nach. Beim Turbomotor wird der Ladedruck-Sollwert

@@ -43,7 +43,7 @@
  */
 import { EngineSim, type EngineResult } from '../engine/engineSim';
 import type { EngineConfig, OperatingPoint, SimSettings } from '../engine/config';
-import { DEFAULT_SETTINGS } from '../engine/config';
+import { DEFAULT_SETTINGS, engineRedline } from '../engine/config';
 import { interp1 } from '../engine/flow';
 import type { EcuConfig, TableId } from '../ecu/config';
 import { cloneEcu } from '../ecu/config';
@@ -473,6 +473,11 @@ export type LiveEngineKey = (typeof LIVE_ENGINE_KEYS)[number];
 export interface LiveUpdate {
   ecu?: EcuConfig;
   engine?: Partial<Pick<EngineConfig, LiveEngineKey>>;
+  /**
+   * complete new engine (geometry, valves, pipes, charging, masses, fuel …): the cycle
+   * model is rebuilt between two cycles, the running state is carried over
+   */
+  rebuild?: EngineConfig;
 }
 
 /** copies src into target in place (nested objects too), so held references see the change */
@@ -489,7 +494,7 @@ const PHASE_CODE: Record<Phase, number> = { stabilize: 0, run: 1, coast: 3, done
 const W = Math.PI / 30;
 
 export class DynoSim {
-  readonly sim: EngineSim;
+  sim: EngineSim;
   readonly brake: EddyBrake;
   /** parameters of the active brake (engine dyno or roller) */
   readonly brakeP: EddyBrakeInput;
@@ -517,18 +522,21 @@ export class DynoSim {
   private wallStart = 0;
   private wallUsed = 0;
   private energy = { engine: 0, losses: 0, brake: 0, ke0: 0 };
-  readonly Je: number;
-  readonly Vd: number;
+  Je: number;
+  Vd: number;
   /** shaft revolutions per working cycle (geometry.ts) */
-  readonly rpc: number;
+  rpc: number;
   private readonly i: number;
   private readonly eta: number;
   private readonly Fz: number;
   private readonly frr: number;
   /** last engine cycle (for the UI: indicator diagrams of the running engine) */
   last: EngineResult | null = null;
-  readonly cfg: EngineConfig;
+  cfg: EngineConfig;
   readonly dyno: DynoConfig;
+  private readonly settings: SimSettings;
+  /** what the last live change did (for the UI; read once) */
+  private liveMsg: string | null = null;
   readonly op: OperatingPoint;
   /** ECU and wiring harness (null: ideal test-bench fuelling with the spark table) */
   readonly harness: EcuHarness | null = null;
@@ -544,7 +552,7 @@ export class DynoSim {
   /** Σ weight·(λ/λ_target) per cell of the tuned table */
   private corrSum: number[] | null = null;
   /** damage model (null: off) */
-  readonly damage: DamageModel | null = null;
+  damage: DamageModel | null = null;
   /** time lapse of the thermal and damage models (test program only, else 1) */
   readonly timeLapse: number = 1;
   /** test program state: pass, step, segment, endurance time [s] */
@@ -559,6 +567,7 @@ export class DynoSim {
   constructor(cfg: EngineConfig, dyno: DynoConfig, op: OperatingPoint, settings: SimSettings = DEFAULT_SETTINGS, ecu?: EcuConfig, damage?: DamageState | null) {
     this.cfg = cfg;
     this.dyno = dyno;
+    this.settings = settings;
     this.op = { ...op, boostTarget: dyno.ecu.enabled && ecu ? null : dyno.test.boostTarget > 0 ? dyno.test.boostTarget * 1000 - op.ambient.p : null };
     if (dyno.damage) this.damage = new DamageModel(cfg, damage ?? undefined);
     const T = dyno.test;
@@ -772,6 +781,11 @@ export class DynoSim {
    */
   liveUpdate(u: LiveUpdate): string[] {
     const done: string[] = [];
+    if (u.rebuild) {
+      const err = this.rebuildEngine(u.rebuild);
+      this.liveMsg = err ?? 'Motor im Lauf umgebaut – neue Daten wirken ab dem nächsten Arbeitsspiel.';
+      if (!err) done.push('Motor');
+    }
     const h = this.harness;
     if (u.ecu && h && !this.tunedId) {
       const e = cloneEcu(u.ecu);
@@ -788,6 +802,78 @@ export class DynoSim {
       }
     }
     return done;
+  }
+
+  /** message of the last live change (read once) */
+  takeLiveMessage(): string | null {
+    const m = this.liveMsg;
+    this.liveMsg = null;
+    return m;
+  }
+
+  /**
+   * Rebuilds the cycle model for a changed engine while the test runs. Kept: shaft speed,
+   * dyno and brake state, coolant/oil temperatures, ECU state (the calibration is not
+   * adapted – like a real engine rebuilt without new tuning), damage and test progress.
+   * The gas network of the new engine starts from rest and runs a few warm-up cycles at
+   * the current operating point. Cylinder count and engine type need a new test, since
+   * the ECU and the damage model keep per-cylinder state. Returns an error text or null.
+   */
+  rebuildEngine(cfg: EngineConfig): string | null {
+    const n0 = this.cfg.layout.cylinders.length;
+    const k0 = this.cfg.geometry.kinematics ?? 'crank4';
+    if (cfg.layout.cylinders.length !== n0 || (cfg.geometry.kinematics ?? 'crank4') !== k0)
+      return 'Zylinderzahl und Bauart lassen sich nur zwischen zwei Messungen ändern (ECU und Schadensmodell führen Werte je Zylinder).';
+    if (this.harness && FUELS[cfg.fuelId]?.kind === 'diesel') return 'Die Standalone-ECU steuert Ottomotoren – Kraftstoffwechsel auf Diesel erst bei der nächsten Messung.';
+    const c = structuredClone(cfg);
+    const rpmE = Math.max(this.engineOmega() / W, 300);
+    let sim: EngineSim;
+    try {
+      sim = new EngineSim(c, this.engineOp(rpmE), this.settings);
+    } catch (e) {
+      return `Umbau nicht möglich: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    const off = this.thermal.wallOffsets();
+    const prepare = () => {
+      sim.setWallOffsets(off.coolant, off.oil);
+      sim.setPortWallTemp(this.thermal.s.Tc);
+      sim.setFrictionHydroFactor(hydroFrictionFactor(c.limits ?? DEFAULT_LIMITS, this.thermal.s.To));
+      sim.setOperatingPoint(this.engineOp(rpmE));
+    };
+    // damage: same cylinders, so the state carries over; the new geometry sets the loads
+    let damage: DamageModel | null = null;
+    if (this.damage) {
+      damage = new DamageModel(c, this.damage.s);
+      sim.applyDamage(damage.s.leaks, damage.s.turboSeized);
+    }
+    // warm-up: the ECU keeps commanding from its own state (control of the last cycle)
+    const ctl = this.sim.currentControl;
+    if (ctl) sim.setControl(ctl);
+    let r: EngineResult | null = null;
+    try {
+      for (let i = 0; i < 4; i++) {
+        prepare();
+        r = sim.runCycle(false);
+      }
+    } catch (e) {
+      return `Umbau nicht möglich: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    if (!r || !Number.isFinite(r.torque)) return 'Umbau nicht möglich: der neue Motor läuft an diesem Betriebspunkt nicht stabil.';
+    if (this.ccvOn) sim.setCycleVariation(this.dyno.ccvSeed);
+    // swap
+    const ke = this.kineticEnergy();
+    this.sim = sim;
+    this.cfg = c;
+    this.damage = damage;
+    this.last = r;
+    const geo = makeGeometry(c.geometry);
+    this.Vd = geo.Vd * c.layout.cylinders.length;
+    this.rpc = geo.revsPerCycle;
+    this.Je = c.masses.crankJ + c.masses.flywheelJ;
+    this.ctrl.retune(this.inertiaAtShaft());
+    // energy bookkeeping: the flywheel may have changed its inertia
+    this.energy.ke0 += this.kineticEnergy() - ke;
+    return null;
   }
 
   abort(message = 'abgebrochen') {
@@ -1117,7 +1203,7 @@ export class DynoSim {
       this.abort('Überdrehzahl – Not-Aus');
       return this.lastSample();
     }
-    if (rpmE > 12000) {
+    if (rpmE > Math.max(12000, engineRedline(this.cfg) + 1500)) {
       this.abort('Überdrehzahl – Not-Aus');
       return this.lastSample();
     }

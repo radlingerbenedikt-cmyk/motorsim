@@ -132,6 +132,7 @@ function PresetPicker() {
             {Array.isArray(p.reference.torqueRpm) ? p.reference.torqueRpm.join('–') : p.reference.torqueRpm} 1/min ({p.reference.standard})
           </div>
           <div className="text-slate-500">Geschätzt: {p.estimated.join(', ')}</div>
+          {p.tolerance && <div className="text-amber-400/80">Validierung ±{Math.round(p.tolerance.value * 100)} %: {p.tolerance.reason}</div>}
         </div>
       )}
     </div>

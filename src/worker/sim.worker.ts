@@ -24,7 +24,7 @@ async function runDyno(req: Extract<WorkerRequest, { type: 'dyno' }>) {
   let lastPost = 0;
   const flush = () => {
     const p = ds.progress();
-    post({ id: req.id, type: 'dynoSamples', samples: buf, message: p.text, fraction: p.fraction, ecu: ds.ecuLive });
+    post({ id: req.id, type: 'dynoSamples', samples: buf, message: p.text, fraction: p.fraction, ecu: ds.ecuLive, live: ds.takeLiveMessage() });
     buf = [];
     lastPost = performance.now();
   };

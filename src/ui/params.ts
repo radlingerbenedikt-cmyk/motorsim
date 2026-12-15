@@ -89,7 +89,7 @@ const o = (path: string, label: string, unit: Unit, min: number, max: number, st
 export const OPERATING_GROUP: ParamGroup = {
   title: 'Betriebspunkt (Prüfstand)',
   params: [
-    o('rpm', 'Drehzahl', U.rpm, 500, 12000, 100, 'Die Wirbelstrombremse hält diese Drehzahl konstant. Höhere Drehzahl: mehr Turbulenz (schnellere Verbrennung in ms), aber weniger Zeit für Ladungswechsel und Verbrennung pro °KW.'),
+    o('rpm', 'Drehzahl', U.rpm, 500, 20000, 100, 'Die Wirbelstrombremse hält diese Drehzahl konstant. Höhere Drehzahl: mehr Turbulenz (schnellere Verbrennung in ms), aber weniger Zeit für Ladungswechsel und Verbrennung pro °KW.'),
     o('throttle', 'Drosselklappe', U.pct, 0, 100, 1, 'Öffnung der Drosselklappe. Gedrosselt sinkt der Saugrohrdruck: weniger Füllung, mehr Restgas, höhere Ladungswechselverluste.'),
     o('lambda', 'Lambda λ', U.none, 0.6, 1.8, 0.01, 'Luftverhältnis. λ < 1 fett (mehr Leistung bis ca. 0,85–0,9, mehr CO/HC), λ > 1 mager (besserer Wirkungsgrad, langsamere Flamme, mehr NOx bis ca. 1,1).'),
     o('sparkAdvance', 'Zündzeitpunkt / Spritzbeginn', U.deg, -20, 60, 0.5, 'Ottomotor: Zündwinkel in °KW vor ZOT. Zu früh: hoher Spitzendruck, Kompressionsarbeit gegen die Flamme (später: Klopfen). Zu spät: Druck baut sich erst in der Expansion auf, heißes Abgas. Optimum = MBT. Zweitakt: °KW vor OT; Wankel: Grad Exzenterwelle (°EW) vor OT der Kammer. Diesel: Spritzbeginn in °KW vor ZOT; die Zündung folgt nach dem Zündverzug (Hardenburg-Hase). Lambda ist beim Diesel die Last (Einspritzmenge), unter λ ≈ 1,2 rußt der Motor.'),

@@ -20,7 +20,7 @@ export function ProgramEditor({ program, onChange, ecu }: { program: ProgramInpu
   };
   const dur = programDuration(P);
   const cols: [keyof ProgramStep, string, number, number, number][] = [
-    ['rpm', '1/min', 600, 12000, 100],
+    ['rpm', '1/min', 600, 20000, 100],
     ['pedal', ecu ? 'Pedal %' : 'DK %', 0, 100, 1],
     ['ramp', 'Rampe s', 0, 3600, 1],
     ['hold', 'Halten s', 0, 86400, 10],

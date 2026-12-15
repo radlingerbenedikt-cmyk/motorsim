@@ -25,13 +25,24 @@ export class SpeedController {
   private integral = 0;
   kp: number;
   ki: number;
-  readonly J: number;
+  J: number;
+  private readonly a: number;
+  private readonly t: number;
   constructor(p: SpeedControllerInput, J: number, tau: number) {
     this.J = J;
-    const a = Math.max(p.a, 1.2);
-    const t = Math.max(tau, 0.01);
-    this.kp = J / (a * t);
-    this.ki = this.kp / (a * a * t);
+    this.a = Math.max(p.a, 1.2);
+    this.t = Math.max(tau, 0.01);
+    this.kp = J / (this.a * this.t);
+    this.ki = this.kp / (this.a * this.a * this.t);
+  }
+
+  /** new inertia (engine changed while running): gains follow, the integral torque is kept */
+  retune(J: number) {
+    const torque = this.ki * this.integral;
+    this.J = J;
+    this.kp = J / (this.a * this.t);
+    this.ki = this.kp / (this.a * this.a * this.t);
+    this.integral = this.ki > 0 ? torque / this.ki : 0;
   }
 
   reset(integralTorque = 0) {

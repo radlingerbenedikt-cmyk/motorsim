@@ -323,6 +323,10 @@ export class EngineSim {
   private hFuel = 0;
   /** ECU commands (null: ideal test-bench fuelling) */
   private control: EngineControl | null = null;
+  /** control of the ECU in use (null: open loop from the operating point) */
+  get currentControl(): EngineControl | null {
+    return this.control;
+  }
   /** wall-film mass per port [kg] */
   private film: number[] = [];
   /** port wall temperature (≈ coolant temperature) [K] */
@@ -1115,7 +1119,9 @@ export class EngineSim {
     let pExSum = 0;
     const U0 = this.totalEnergy();
     const inj = cfg.injection;
-    const eoi = Math.min(Math.max(ctl ? ctl.eoi : inj.endOfInjection, 0), 360);
+    // up to 720° before gas-exchange TDC: > 360 ends the injection in the intake stroke
+    // (direct injection after exhaust closing, no fuel lost to scavenging)
+    const eoi = Math.min(Math.max(ctl ? ctl.eoi : inj.endOfInjection, 0), 715);
     const injEnd = 360 - eoi;
     // per-cylinder injection window [°KW]: ideal fuelling uses the configured spread,
     // the ECU the commanded pulse width (at least one step, at most one cycle)

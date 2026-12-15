@@ -130,7 +130,10 @@ export interface InjectionInput {
    * walls/valve). PFI warm engine ≈ 0.3–0.5, DI ≈ 1.0.
    */
   evapFromCharge: number;
-  /** end of injection, °KW before gas-exchange TDC (PFI, closed-valve injection) */
+  /**
+   * end of injection, °KW before gas-exchange TDC (PFI, closed-valve injection: < 360;
+   * direct injection into the intake stroke: > 360, e.g. 540 = intake BDC)
+   */
   endOfInjection: number;
   /** injection duration used to spread the fuel mass [°KW] (ideal fuelling without ECU) */
   injectionWindow: number;

@@ -25,6 +25,11 @@ describe('Phase 7: real-engine presets', () => {
       'vw-19-sdi': 1896,
       'yamaha-rd350lc': 347,
       'mazda-13b': 1308,
+      'bmw-m52b28': 2793,
+      'bmw-n55-m2': 2979,
+      'bmw-b58': 2998,
+      'bmw-s58': 2993,
+      'f1-v10': 3000,
     };
     for (const p of ENGINE_PRESETS) {
       const cfg = p.build();

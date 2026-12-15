@@ -17,7 +17,7 @@ export function LiveBadge({ what }: { what: 'ecu' | 'engine' }) {
   return (
     <div className="space-y-1 rounded border border-rose-700/60 bg-rose-950/30 p-1.5 text-[11px] text-rose-200" data-testid="live-badge">
       <div>
-        <b className="text-rose-400">● LIVE:</b> Einspritzung, Verbrennung, Wärmeübergang, Reibung und Grenzwerte wirken sofort auf den laufenden Motor.
+        <b className="text-rose-400">● LIVE:</b> Alle Motordaten wirken auf den laufenden Motor. Einspritzung, Verbrennung, Wärmeübergang, Reibung und Grenzwerte sofort; Geometrie (Bohrung, Hub, Pleuel, Verdichtung), Ventile, Rohre, Aufladung, Massen und Kraftstoff bauen den Motor zwischen zwei Arbeitsspielen um (Drehzahl, Temperaturen, ECU und Schäden bleiben). Zylinderzahl und Bauart: nächste Messung.
       </div>
       {note && <div className="text-amber-300">{note}</div>}
     </div>

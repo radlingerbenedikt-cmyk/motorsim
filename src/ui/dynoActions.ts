@@ -21,12 +21,13 @@ export async function startDyno() {
     const r = await simClient.request<'dyno'>(
       { type: 'dyno', cfg: s.cfg, op: s.op, settings: s.settings, dyno: s.dyno, ecu: s.dyno.ecu.enabled ? s.ecu : undefined, damage: validDamage() },
       undefined,
-      (samples, message, fraction, ecu) => {
+      (samples, message, fraction, ecu, liveMsg) => {
         for (const smp of samples) for (const c of DYNO_CHANNELS) live[c.key].push(smp[c.key]);
         // long endurance runs: keep the logger bounded (halve the resolution of the older record)
         if (live.t.length > LIVE_MAX) for (const c of DYNO_CHANNELS) live[c.key] = live[c.key].filter((_, k) => k % 2 === 0);
         const st = useStore.getState();
         st.set({ ecuLive: ecu, dynoTick: st.dynoTick + 1, dynoLast: samples.length ? samples[samples.length - 1] : st.dynoLast, dynoStatus: { message, fraction } });
+        if (liveMsg) st.set({ liveNote: liveMsg });
       },
     );
     useStore.getState().set({
@@ -45,14 +46,16 @@ export async function startDyno() {
 /**
  * While a test runs, edits of the ECU calibration and of the engine data the cycle model
  * reads every cycle (injection hardware, combustion, heat transfer, friction, limits) go
- * to the running engine at once (debounced 150 ms). Other engine edits need a new run.
+ * to the running engine at once (debounced 150 ms). All other engine edits (geometry,
+ * valves, pipes, charging, masses, fuel) rebuild the running engine (debounced 400 ms).
  */
 function watchLiveChanges(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pending: LiveUpdate = {};
   const flush = () => {
     timer = null;
-    if (pending.ecu || pending.engine) simClient.send({ type: 'dynoUpdate', update: pending });
+    if (pending.rebuild) pending.engine = undefined;
+    if (pending.ecu || pending.engine || pending.rebuild) simClient.send({ type: 'dynoUpdate', update: pending });
     pending = {};
   };
   const unsub = useStore.subscribe((st, prev) => {
@@ -70,12 +73,16 @@ function watchLiveChanges(): () => void {
         }
       }
       const others = (Object.keys(st.cfg) as (keyof typeof st.cfg)[]).filter((k) => !(LIVE_ENGINE_KEYS as readonly string[]).includes(k) && k !== 'name' && st.cfg[k] !== prev.cfg[k]);
-      if (others.length) st.set({ liveNote: 'Diese Änderung (Geometrie, Ventile, Rohre, Aufladung, Kraftstoff) wirkt erst bei der nächsten Messung.' });
+      if (others.length) {
+        // geometry, valves, pipes, charging …: the running engine is rebuilt
+        pending.rebuild = st.cfg;
+        changed = true;
+      }
     }
     if (changed) {
-      st.set({ liveNote: null });
+      if (pending.rebuild) st.set({ liveNote: 'Motor wird im Lauf umgebaut …' });
       if (timer) clearTimeout(timer);
-      timer = setTimeout(flush, 150);
+      timer = setTimeout(flush, pending.rebuild ? 400 : 150);
     }
   });
   return () => {

@@ -99,4 +99,50 @@ describe('live changes while the test runs', () => {
     while (ds.time < 3.5) s = ds.step()!;
     expect(Math.abs(s.lambda / lam0 - 1)).toBeLessThan(0.03);
   }, 400_000);
+
+  it('stroke and con rod changed on the running engine: rebuilt between two cycles', () => {
+    const cfg = defaultEngine();
+    const d = defaultDynoConfig();
+    d.test.mode = 'manual';
+    d.test.startRpm = 3000;
+    d.test.throttle = 1;
+    d.damage = true;
+    const ds = new DynoSim(cfg, d, op);
+    ds.prepare();
+    let s = ds.step()!;
+    while (ds.time < 1) s = ds.step()!;
+    const T0 = s.torqueTrue;
+    const rpm0 = s.rpm;
+    const Tc0 = s.coolant;
+    // 10 % more stroke, longer rod: more displacement → more torque at full load
+    const eng = structuredClone(cfg);
+    eng.geometry.stroke *= 1.1;
+    eng.geometry.conRod += 0.005;
+    expect(ds.liveUpdate({ rebuild: eng })).toEqual(['Motor']);
+    expect(ds.takeLiveMessage()).toMatch(/umgebaut/);
+    expect(ds.cfg.geometry.stroke).toBeCloseTo(cfg.geometry.stroke * 1.1, 9);
+    expect(ds.Vd).toBeGreaterThan(1.09 * cfg.layout.cylinders.length * Math.PI * 0.25 * cfg.geometry.bore ** 2 * cfg.geometry.stroke);
+    // the running state carries over: speed and coolant temperature continue
+    s = ds.step()!;
+    expect(Math.abs(s.rpm - rpm0)).toBeLessThan(150);
+    expect(Math.abs(s.coolant - Tc0)).toBeLessThan(2);
+    while (ds.time < 2) s = ds.step()!;
+    expect(s.torqueTrue / T0).toBeGreaterThan(1.05);
+    expect(s.torqueTrue / T0).toBeLessThan(1.2);
+    expect(ds.done).toBe(false);
+  }, 400_000);
+
+  it('cylinder count is refused while running', () => {
+    const cfg = defaultEngine();
+    const d = defaultDynoConfig();
+    d.test.mode = 'manual';
+    const ds = new DynoSim(cfg, d, op);
+    ds.prepare();
+    ds.step();
+    const eng = structuredClone(cfg);
+    eng.layout = { ...eng.layout, cylinders: eng.layout.cylinders.slice(0, 2) };
+    expect(ds.liveUpdate({ rebuild: eng })).toEqual([]);
+    expect(ds.takeLiveMessage()).toMatch(/Zylinderzahl/);
+    expect(ds.cfg).toBe(cfg);
+  }, 400_000);
 });

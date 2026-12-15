@@ -35,6 +35,6 @@ export type WorkerResponse =
   | { id: number; type: 'sweep'; kind: SweepKind; points: { x: number; result: CycleSummary; spark: number }[]; ms: number }
   | { id: number; type: 'validate'; report: ValidationReport; markdown: string }
   | { id: number; type: 'progress'; message: string; fraction: number }
-  | { id: number; type: 'dynoSamples'; samples: DynoSample[]; message: string; fraction: number; ecu: EcuLive | null }
+  | { id: number; type: 'dynoSamples'; samples: DynoSample[]; message: string; fraction: number; ecu: EcuLive | null; live?: string | null }
   | { id: number; type: 'dyno'; result: DynoRunResult }
   | { id: number; type: 'error'; message: string };

@@ -5,7 +5,7 @@ type Pending = {
   resolve: (r: WorkerResponse) => void;
   reject: (e: Error) => void;
   onProgress?: (m: string, f: number) => void;
-  onSamples?: (s: DynoSample[], m: string, f: number, ecu: EcuLive | null) => void;
+  onSamples?: (s: DynoSample[], m: string, f: number, ecu: EcuLive | null, live?: string | null) => void;
 };
 
 type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
@@ -27,7 +27,7 @@ export class SimClient {
         return;
       }
       if (m.type === 'dynoSamples') {
-        p.onSamples?.(m.samples, m.message, m.fraction, m.ecu);
+        p.onSamples?.(m.samples, m.message, m.fraction, m.ecu, m.live);
         return;
       }
       this.pending.delete(m.id);
@@ -39,7 +39,7 @@ export class SimClient {
   request<T extends WorkerResponse['type']>(
     req: DistributiveOmit<WorkerRequest, 'id'>,
     onProgress?: (m: string, f: number) => void,
-    onSamples?: (s: DynoSample[], m: string, f: number, ecu: EcuLive | null) => void,
+    onSamples?: (s: DynoSample[], m: string, f: number, ecu: EcuLive | null, live?: string | null) => void,
   ): Promise<Extract<WorkerResponse, { type: T }>> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {

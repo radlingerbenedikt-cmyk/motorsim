@@ -37,8 +37,8 @@ const p = (path: string, label: string, unit: Unit, min: number, max: number, st
 const TEST_PARAMS: ParamDef[] = [
   p('test.throttle', 'Drosselklappe', U.pct, 0, 100, 1, 'Fahrhebelstellung während der Messung. Volllastkurven: 100 %.'),
   p('test.lambda', 'Lambda', U.none, 0.6, 1.5, 0.01, 'Ziel-Luftverhältnis. Volllast: üblich 0,85–0,9 (Bauteilschutz, Leistungsoptimum).'),
-  p('test.startRpm', 'Startdrehzahl', U.rpm, 800, 9000, 50, 'Drehzahl, auf die der Motor vor der Messung gebracht und stabilisiert wird.'),
-  p('test.endRpm', 'Enddrehzahl', U.rpm, 1000, 10000, 50, 'Ende der Rampe / des Trägheitslaufs. Überdrehzahl-Abschaltung 800 1/min darüber.'),
+  p('test.startRpm', 'Startdrehzahl', U.rpm, 800, 19000, 50, 'Drehzahl, auf die der Motor vor der Messung gebracht und stabilisiert wird.'),
+  p('test.endRpm', 'Enddrehzahl', U.rpm, 1000, 20000, 50, 'Ende der Rampe / des Trägheitslaufs. Überdrehzahl-Abschaltung 800 1/min darüber.'),
   p('test.rampRate', 'Rampensteigung', DU.rpmps, 20, 3000, 10, 'Drehzahlanstieg in der Rampe. Langsam (100–300 1/min/s) → nahe an stationären Werten. Schnell → Trägheitseinfluss sichtbar.'),
   p('test.settleTime', 'Stufen: Einregelzeit', DU.s, 0.2, 20, 0.1, 'Wartezeit je Drehzahlstufe bis zur Messung (Regler, Gasdynamik, Temperaturen).'),
   p('test.measureTime', 'Stufen: Messzeit', DU.s, 0.1, 10, 0.1, 'Mittelungszeit je Stufe.'),
@@ -181,7 +181,7 @@ function Setup() {
         )}
         {T.mode === 'mapgrid' && (
           <>
-            <NumList label="Raster: Drehzahlen" values={T.gridRpm} min={600} max={12000} onChange={(v) => upd('test.gridRpm', v)} />
+            <NumList label="Raster: Drehzahlen" values={T.gridRpm} min={600} max={20000} onChange={(v) => upd('test.gridRpm', v)} />
             <label className="flex items-center justify-between py-0.5 text-xs text-slate-300">
               Raster: Lastgröße
               <select className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5" value={T.gridLoadKind} onChange={(e) => upd('test.gridLoadKind', e.target.value)}>
@@ -217,7 +217,7 @@ function Setup() {
               onChange={(e) => setPts(e.target.value)}
               onBlur={() => {
                 if (pts === null) return;
-                const v = pts.split(/[^0-9]+/).filter(Boolean).map(Number).filter((x) => x >= 600 && x <= 12000);
+                const v = pts.split(/[^0-9]+/).filter(Boolean).map(Number).filter((x) => x >= 600 && x <= 20000);
                 setPts(null);
                 if (v.length) upd('test.steadyPoints', v);
               }}
