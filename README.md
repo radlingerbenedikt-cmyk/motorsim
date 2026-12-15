@@ -27,6 +27,7 @@ npm run build      # Produktions-Build nach dist/
 | 5 | Aufladung, Klopfmodell (Douaud-Eyzat), Schadensmodell | **fertig** |
 | 6 | OEM-Momentenstruktur, Diesel, Wankel, 2-Takt | **Momentenstruktur und Diesel fertig**, Wankel/2-Takt offen |
 | 7 | Presets mit ±8 %-Validierung, Trainingsmodus | **fertig** |
+| – | Gaspedal, Dauerlauf-Prüfprogramme, Live-Änderungen, Dashboard, Skins | **fertig** |
 
 ### Phase 1 enthält
 
@@ -229,6 +230,35 @@ Validierungsbericht (Phase 1 bis 5 und 7, automatisch erzeugt mit `npm run valid
 [`docs/validation-report.md`](docs/validation-report.md).
 
 Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`](docs/physik-annahmen.md).
+
+### Prüfstandsbetrieb: Gaspedal, Dauerlauf, Live-Abstimmung, Dashboard
+
+- **Gaspedal**: Pedal mit Maus/Touch ziehen, Mausrad, Pfeiltasten oder 0/50/100-Tasten. Optional mit
+  Federrückstellung. Es wirkt im Prüfmodus *Manuell* und *Dauerlauf*. Mit ECU ist es das Fahrpedal (über die
+  Pedalkennlinie/Momentenstruktur), ohne ECU direkt die Drosselklappe.
+- **Dauerlauf / Prüfprogramm** (Prüfmodus): Schritte aus Drehzahl, Pedal, Rampenzeit und Haltezeit, mit n
+  Durchläufen oder endlos. Vorlagen: Warmlauf + Volllast-Dauerlauf, Wechsellast, Nennleistung.
+  - **Zeitraffer k**: Temperaturen (Kühlmittel, Öl, Kolben, Ventile, Turbine) und Bauteilbelastung
+    altern k-mal schneller, die Programmuhr läuft k-mal schneller. Die Motormechanik (Drehzahl, Füllung)
+    bleibt echtzeitnah, weil sie in Sekunden einschwingt, die Wärmekapazitäten aber Minuten brauchen.
+    Ein 30-min-Dauerlauf ist so mit 60× in etwa einer halben Minute Simulationszeit sichtbar.
+  - Der Bediener kann das Pedal jederzeit übernehmen („Pedal ans Programm zurückgeben“).
+  - Der Verlauf von Kolben-, Ventil-, Abgas-, Öl- und Kühlmitteltemperatur wird über der Dauerlauf-Zeit
+    aufgezeichnet.
+- **Live-Änderungen**: Während einer Messung gehen Änderungen nach 150 ms an den laufenden Motor.
+  - ECU: alle Kennfelder und Einstellungen (die gelernte Adaption bleibt erhalten).
+  - Motor: Einspritzventile (z. B. Durchfluss), Verbrennung, Wärmeübergang, Reibung und Grenzwerte.
+  - Geometrie, Ventile, Rohre, Aufladung und Kraftstoff wirken erst bei der nächsten Messung; ein
+    Hinweis sagt das.
+- **Dashboard** (Reiter): frei zusammenstellbares 12-Spalten-Raster für große und breite Bildschirme
+  (Vollbild-Taste). Auf dem Handy werden die Widgets zweispaltig gestapelt.
+  - Widgets: Rundinstrument und Digitalanzeige je Messkanal, Zeitverlauf (bis 5 Kanäle, Zeitfenster
+    wählbar), Gaspedal & Bedienpult, Start/Stopp, Dauerlauf-Programm, ECU-Kennfeld live mit
+    Betriebspunkt, ECU-Live-Panel, Bauteiltemperaturen.
+  - Bearbeiten: Widgets per Drag & Drop sortieren, Größe an der Ecke ziehen, Kanal und Skala einstellen.
+  - Layout-Vorlagen (Dauerlauf, Abstimmung, Leistung). Das Layout wird im Browser gespeichert.
+- **Skins**: Nacht (Standard), Carbon/Rot, Racing Green, OEM Blau, Violett/Lime, Hoher Kontrast, Hell
+  (Werkstatt). Auswahl oben rechts; sie wird gespeichert.
 
 ### Bekannte Grenzen (bewusst, werden in späteren Phasen geschlossen)
 

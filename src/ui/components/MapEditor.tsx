@@ -251,8 +251,8 @@ export function MapEditor({ table, compare, live, onChange }: Props) {
                       onMouseEnter={() => drag && setSel((s) => ({ ...s, x1: ix, y1: iy }))}
                       className="relative min-w-[3.2rem] cursor-cell px-1.5 py-0.5 text-right"
                       style={{
-                        background: showDiff && comparable ? (Math.abs(d) < 1e-9 ? '#1e293b' : d > 0 ? 'rgba(220,38,38,0.55)' : 'rgba(37,99,235,0.55)') : heat((v - lo) / (hi - lo), 0.75),
-                        outline: isSel ? '1px solid #fbbf24' : undefined,
+                        background: showDiff && comparable ? (Math.abs(d) < 1e-9 ? 'var(--color-slate-800)' : d > 0 ? 'rgba(220,38,38,0.55)' : 'rgba(37,99,235,0.55)') : heat((v - lo) / (hi - lo), 0.75),
+                        outline: isSel ? '1px solid var(--color-amber-400)' : undefined,
                         outlineOffset: -1,
                         boxShadow: w ? `inset 0 0 0 ${1 + Math.round(w * 3)}px rgba(255,255,255,${0.35 + 0.6 * w})` : undefined,
                       }}

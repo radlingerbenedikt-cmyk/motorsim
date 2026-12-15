@@ -50,6 +50,10 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     dyno?.control(req.control);
     return;
   }
+  if (req.type === 'dynoUpdate') {
+    dyno?.liveUpdate(req.update);
+    return;
+  }
   if (req.type === 'dynoStop') {
     dyno?.abort('vom Bediener gestoppt');
     return;

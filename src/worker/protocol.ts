@@ -2,7 +2,7 @@ import type { EngineConfig, OperatingPoint, SimSettings } from '../physics/engin
 import type { EngineResult } from '../physics/engine/engineSim';
 import type { ValidationReport } from '../physics/validation/theory';
 import type { DamageState } from '../physics/engine/damage';
-import type { DynoConfig, DynoRunResult, DynoSample, EcuLive, ManualControl } from '../physics/dyno/dynoSim';
+import type { DynoConfig, DynoRunResult, DynoSample, EcuLive, LiveUpdate, ManualControl } from '../physics/dyno/dynoSim';
 import type { EcuConfig } from '../physics/ecu/config';
 
 export type SweepKind = 'spark' | 'rpm' | 'lambda';
@@ -23,6 +23,8 @@ export type WorkerRequest =
   | { id: number; type: 'dyno'; cfg: EngineConfig; op: OperatingPoint; settings: SimSettings; dyno: DynoConfig; ecu?: EcuConfig; damage?: DamageState | null }
   /** control messages for the running dyno test (no answer) */
   | { id: number; type: 'dynoControl'; control: ManualControl }
+  /** live changes of the ECU calibration and the engine data while the test runs */
+  | { id: number; type: 'dynoUpdate'; update: LiveUpdate }
   | { id: number; type: 'dynoStop' };
 
 /** EngineResult without the large arrays (sweeps) */

@@ -5,9 +5,11 @@ import { BuilderView } from './ui/views/BuilderView';
 import { PointView } from './ui/views/PointView';
 import { SweepView } from './ui/views/SweepView';
 import { DynoView } from './ui/views/DynoView';
+import { DashboardView } from './ui/views/DashboardView';
 import { EcuView } from './ui/views/EcuView';
 import { ValidationView } from './ui/views/ValidationView';
 import { TrainingView } from './ui/views/TrainingView';
+import { setTheme, THEMES, useTheme } from './ui/theme';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'builder', label: 'Motor-Builder' },
@@ -15,6 +17,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'sweep', label: 'Sweeps' },
   { id: 'ecu', label: 'ECU & Kennfelder' },
   { id: 'dyno', label: 'Prüfstand' },
+  { id: 'dashboard', label: 'Dashboard' },
   { id: 'training', label: 'Training' },
   { id: 'validation', label: 'Validierung' },
 ];
@@ -23,7 +26,7 @@ export default function App() {
   const { tab, set, progress, error, busy } = useStore();
   // phone/tablet: the parameter sidebar is a drawer over the content (desktop: column on the left)
   const [drawer, setDrawer] = useState(false);
-  const hasSidebar = tab !== 'ecu' && tab !== 'training';
+  const hasSidebar = tab !== 'ecu' && tab !== 'training' && tab !== 'dashboard';
   return (
     <div className="flex h-[100dvh] flex-col bg-slate-950 text-slate-100">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-800 bg-slate-900 px-2 py-1.5 md:flex-nowrap md:px-4 md:py-2">
@@ -57,6 +60,7 @@ export default function App() {
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-2 text-xs text-slate-400">
+          <ThemePicker />
           {busy && progress && (
             <>
               <div className="h-1.5 w-20 overflow-hidden rounded bg-slate-800 md:w-40">
@@ -90,10 +94,33 @@ export default function App() {
           {tab === 'sweep' && <SweepView />}
           {tab === 'ecu' && <EcuView />}
           {tab === 'dyno' && <DynoView />}
+          {tab === 'dashboard' && <DashboardView />}
           {tab === 'training' && <TrainingView />}
           {tab === 'validation' && <ValidationView />}
         </main>
       </div>
     </div>
+  );
+}
+
+function ThemePicker() {
+  const theme = useTheme();
+  return (
+    <label className="flex items-center gap-1" title="Farbschema (Skin)">
+      <span className="hidden xl:inline">Skin</span>
+      <select
+        className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 text-slate-200"
+        value={theme}
+        onChange={(e) => setTheme(e.target.value)}
+        data-testid="theme-picker"
+        aria-label="Farbschema"
+      >
+        {THEMES.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

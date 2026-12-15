@@ -17,7 +17,7 @@ import type { StoredEcu, StoredRun } from '../storage/db';
 import { defaultEcuConfig, ecuEngineData, type EcuConfig, type TableId } from '../physics/ecu/config';
 import type { EcuTable } from '../physics/ecu/tables';
 
-export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'training' | 'validation';
+export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'dashboard' | 'training' | 'validation';
 
 /** running training scenario (Phase 7) */
 export interface TrainingState {
@@ -89,6 +89,14 @@ interface State {
   training: TrainingState | null;
   /** id of the real-engine preset loaded (null: user engine) */
   presetId: string | null;
+  /** hint while a test runs: an engine edit that only takes effect with the next run */
+  liveNote: string | null;
+  /** operator's accelerator pedal / throttle lever [%] (manual mode and test program) */
+  pedal: number;
+  /** pedal springs back to 0 when released */
+  pedalSpring: boolean;
+  /** test program: the operator's pedal overrides the programmed pedal */
+  pedalOverride: boolean;
   set: (p: Partial<State>) => void;
 }
 
@@ -129,5 +137,9 @@ export const useStore = create<State>((set) => ({
   ecuLive: null,
   training: null,
   presetId: null,
+  liveNote: null,
+  pedal: 100,
+  pedalSpring: false,
+  pedalOverride: false,
   set: (p) => set(p),
 }));

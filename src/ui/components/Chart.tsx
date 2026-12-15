@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import { cssVar, useTheme } from '../theme';
 
 export interface ChartSeries {
   label: string;
@@ -44,17 +45,19 @@ function sanitize(data: Props['data']): uPlot.AlignedData {
   }) as uPlot.AlignedData;
 }
 
-const AXIS = { stroke: '#94a3b8', grid: { stroke: '#1e293b' }, ticks: { stroke: '#334155' } };
 
 /** uPlot wrapper (fast canvas charts for live data). */
 export function Chart({ title, xLabel, data, series, axes, height = 260, xRange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
-  const key = JSON.stringify({ series, axes, xRange, title });
+  const theme = useTheme();
+  const key = JSON.stringify({ series, axes, xRange, title, theme });
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const gridCol = cssVar('--color-slate-800', '#1e293b');
+    const AXIS = { stroke: cssVar('--color-slate-400', '#94a3b8'), grid: { stroke: gridCol }, ticks: { stroke: cssVar('--color-slate-700', '#334155') } };
     const opts: uPlot.Options = {
       title,
       width: el.clientWidth || 600,
@@ -65,7 +68,7 @@ export function Chart({ title, xLabel, data, series, axes, height = 260, xRange 
       },
       axes: [
         { ...AXIS, label: xLabel },
-        ...axes.map((a, i) => ({ ...AXIS, scale: a.scale, label: a.label, side: a.side ?? (i === 0 ? 3 : 1), grid: { show: i === 0, stroke: '#1e293b' } })),
+        ...axes.map((a, i) => ({ ...AXIS, scale: a.scale, label: a.label, side: a.side ?? (i === 0 ? 3 : 1), grid: { show: i === 0, stroke: gridCol } })),
       ],
       series: [{ label: xLabel }, ...series.map((s) => ({ label: s.label, stroke: s.color, scale: s.scale ?? axes[0].scale, width: s.width ?? 1.5, dash: s.dash, spanGaps: false, points: { show: false } }))],
       legend: { live: true },

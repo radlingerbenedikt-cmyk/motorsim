@@ -101,39 +101,39 @@ export function CompressorMapPlot({ map, points = [], etaMax }: { map: Compresso
     <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-2xl rounded bg-slate-950">
       {ticksP.map((p) => (
         <g key={p}>
-          <line x1={m.l} x2={W - m.r} y1={y(p)} y2={y(p)} stroke="#1e293b" />
-          <text x={m.l - 4} y={y(p) + 3} fontSize={9} fill="#94a3b8" textAnchor="end">
+          <line x1={m.l} x2={W - m.r} y1={y(p)} y2={y(p)} stroke="var(--color-slate-800)" />
+          <text x={m.l - 4} y={y(p) + 3} fontSize={9} fill="var(--color-slate-400)" textAnchor="end">
             {p.toFixed(1)}
           </text>
         </g>
       ))}
       {ticksF.map((f) => (
         <g key={f}>
-          <line x1={x(f)} x2={x(f)} y1={m.t} y2={H - m.b} stroke="#1e293b" />
-          <text x={x(f)} y={H - m.b + 12} fontSize={9} fill="#94a3b8" textAnchor="middle">
+          <line x1={x(f)} x2={x(f)} y1={m.t} y2={H - m.b} stroke="var(--color-slate-800)" />
+          <text x={x(f)} y={H - m.b + 12} fontSize={9} fill="var(--color-slate-400)" textAnchor="middle">
             {f.toFixed(2)}
           </text>
         </g>
       ))}
-      <text x={W / 2} y={H - 4} fontSize={10} fill="#94a3b8" textAnchor="middle">
+      <text x={W / 2} y={H - 4} fontSize={10} fill="var(--color-slate-400)" textAnchor="middle">
         korrigierter Massenstrom [kg/s]
       </text>
-      <text x={10} y={H / 2} fontSize={10} fill="#94a3b8" textAnchor="middle" transform={`rotate(-90 10 ${H / 2})`}>
+      <text x={10} y={H / 2} fontSize={10} fill="var(--color-slate-400)" textAnchor="middle" transform={`rotate(-90 10 ${H / 2})`}>
         Druckverhältnis Π
       </text>
       {map.lines.map((l, i) =>
         l.flow.slice(1).map((f, k) => <line key={`${i}-${k}`} x1={x(l.flow[k])} y1={y(l.pr[k])} x2={x(f)} y2={y(l.pr[k + 1])} stroke={col((l.eta[k] + l.eta[k + 1]) / 2)} strokeWidth={2} />),
       )}
       {map.lines.map((l, i) => (
-        <text key={i} x={x(l.flow[l.flow.length - 1]) + 2} y={y(l.pr[l.pr.length - 1]) + 3} fontSize={8} fill="#64748b">
+        <text key={i} x={x(l.flow[l.flow.length - 1]) + 2} y={y(l.pr[l.pr.length - 1]) + 3} fontSize={8} fill="var(--color-slate-500)">
           {(l.speed / 1000).toFixed(0)}k
         </text>
       ))}
       <polyline points={map.lines.map((l) => `${x(l.flow[0])},${y(l.pr[0])}`).join(' ')} fill="none" stroke="#ef4444" strokeWidth={1.5} strokeDasharray="5 3" />
       {points.map((p, k) => (
         <g key={k}>
-          <circle cx={x(p.flow)} cy={y(p.pr)} r={4} fill="#fbbf24" stroke="#000" />
-          <text x={x(p.flow) + 6} y={y(p.pr) - 4} fontSize={9} fill="#fbbf24">
+          <circle cx={x(p.flow)} cy={y(p.pr)} r={4} fill="var(--color-amber-400)" stroke="#000" />
+          <text x={x(p.flow) + 6} y={y(p.pr) - 4} fontSize={9} fill="var(--color-amber-400)">
             {p.label}
           </text>
         </g>

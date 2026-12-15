@@ -67,7 +67,12 @@ export const DEFAULT_THERMAL: ThermalInput = {
   oilCapacity: 4.5 * 2100 + 8 * 900,
   wallToOil: 0.2,
   frictionToOil: 0.6,
-  oilCoolerUA: 120,
+  // oil–water plate cooler of a 2-l engine plus convection of sump and crankcase to the
+  // coolant jacket: ≈ 450 W/K puts the oil ≈ 30 K above the coolant at ≈ 14 kW into the oil
+  // (rated power), i.e. 120–130 °C – the usual full-load sump temperature (Bosch,
+  // Kraftfahrtechnisches Taschenbuch: Motoröl im Dauerbetrieb bis ≈ 130–140 °C). With
+  // 120 W/K the oil ran away to > 200 °C in an endurance run.
+  oilCoolerUA: 450,
   coolantSetpoint: 363.15,
   hxUA: 2500,
   waterTemp: 293.15,

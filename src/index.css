@@ -16,7 +16,143 @@ html, body, #root { height: 100%; margin: 0; }
 body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
 
 /* uPlot on dark background */
-.uplot-dark .u-title { color: #e2e8f0; font-size: 12px; font-weight: 500; }
-.uplot-dark .u-legend { color: #cbd5e1; font-size: 11px; }
+.uplot-dark .u-title { color: var(--color-slate-200); font-size: 12px; font-weight: 500; }
+.uplot-dark .u-legend { color: var(--color-slate-300); font-size: 11px; }
 .uplot-dark .u-legend .u-marker { border-radius: 2px; }
 .uplot-dark .u-select { background: rgba(245, 158, 11, 0.15); }
+
+/* user dashboard: 12-column grid, widget size from --w / --h, row height --rowh */
+.dash-grid > .dash-cell {
+  grid-column: span 2 / span 2;
+  height: calc(var(--h) * var(--rowh) + (var(--h) - 1) * 0.5rem);
+}
+.dash-grid > .dash-cell.dash-narrow {
+  grid-column: span 1 / span 1;
+}
+@media (min-width: 1024px) {
+  .dash-grid {
+    grid-auto-rows: var(--rowh);
+    grid-auto-flow: row dense;
+  }
+  .dash-grid > .dash-cell,
+  .dash-grid > .dash-cell.dash-narrow {
+    grid-column: span var(--w) / span var(--w);
+    grid-row: span var(--h) / span var(--h);
+    height: auto;
+  }
+}
+
+/* ---------------- skins ----------------
+ * Tailwind 4 colours are CSS variables: a skin re-defines the neutral scale (slate) and
+ * the accent (amber) on <html data-theme="…">; status colours (emerald/rose) stay.
+ */
+html[data-theme='carbon'] {
+  --color-slate-50: oklch(98.4% 0.000 0);
+  --color-slate-100: oklch(96.8% 0.000 0);
+  --color-slate-200: oklch(92.9% 0.000 0);
+  --color-slate-300: oklch(86.9% 0.000 0);
+  --color-slate-400: oklch(70.4% 0.000 0);
+  --color-slate-500: oklch(55.4% 0.000 0);
+  --color-slate-600: oklch(44.6% 0.000 0);
+  --color-slate-700: oklch(37.2% 0.000 0);
+  --color-slate-800: oklch(27.9% 0.000 0);
+  --color-slate-900: oklch(20.8% 0.000 0);
+  --color-slate-950: oklch(12.9% 0.000 0);
+  --color-amber-300: oklch(80.8% 0.114 19.571);
+  --color-amber-400: oklch(70.4% 0.191 22.216);
+  --color-amber-500: oklch(63.7% 0.237 25.331);
+  --color-amber-600: oklch(57.7% 0.245 27.325);
+}
+html[data-theme='racing'] {
+  --color-slate-50: oklch(98.4% 0.009 160);
+  --color-slate-100: oklch(96.8% 0.009 160);
+  --color-slate-200: oklch(92.9% 0.009 160);
+  --color-slate-300: oklch(86.9% 0.035 160);
+  --color-slate-400: oklch(70.4% 0.035 160);
+  --color-slate-500: oklch(55.4% 0.035 160);
+  --color-slate-600: oklch(44.6% 0.035 160);
+  --color-slate-700: oklch(37.2% 0.035 160);
+  --color-slate-800: oklch(27.9% 0.035 160);
+  --color-slate-900: oklch(20.8% 0.035 160);
+  --color-slate-950: oklch(12.9% 0.035 160);
+  --color-amber-300: oklch(90.5% 0.182 98.111);
+  --color-amber-400: oklch(85.2% 0.199 91.936);
+  --color-amber-500: oklch(79.5% 0.184 86.047);
+  --color-amber-600: oklch(68.1% 0.162 75.834);
+}
+html[data-theme='oem'] {
+  --color-slate-50: oklch(98.4% 0.018 255);
+  --color-slate-100: oklch(96.8% 0.018 255);
+  --color-slate-200: oklch(92.9% 0.018 255);
+  --color-slate-300: oklch(86.9% 0.070 255);
+  --color-slate-400: oklch(70.4% 0.070 255);
+  --color-slate-500: oklch(55.4% 0.070 255);
+  --color-slate-600: oklch(44.6% 0.070 255);
+  --color-slate-700: oklch(37.2% 0.070 255);
+  --color-slate-800: oklch(27.9% 0.070 255);
+  --color-slate-900: oklch(20.8% 0.070 255);
+  --color-slate-950: oklch(12.9% 0.070 255);
+  --color-amber-300: oklch(82.8% 0.111 230.318);
+  --color-amber-400: oklch(74.6% 0.16 232.661);
+  --color-amber-500: oklch(68.5% 0.169 237.323);
+  --color-amber-600: oklch(58.8% 0.158 241.966);
+}
+html[data-theme='lime'] {
+  --color-slate-50: oklch(98.4% 0.007 285);
+  --color-slate-100: oklch(96.8% 0.007 285);
+  --color-slate-200: oklch(92.9% 0.007 285);
+  --color-slate-300: oklch(86.9% 0.030 285);
+  --color-slate-400: oklch(70.4% 0.030 285);
+  --color-slate-500: oklch(55.4% 0.030 285);
+  --color-slate-600: oklch(44.6% 0.030 285);
+  --color-slate-700: oklch(37.2% 0.030 285);
+  --color-slate-800: oklch(27.9% 0.030 285);
+  --color-slate-900: oklch(20.8% 0.030 285);
+  --color-slate-950: oklch(12.9% 0.030 285);
+  --color-amber-300: oklch(89.7% 0.196 126.665);
+  --color-amber-400: oklch(84.1% 0.238 128.85);
+  --color-amber-500: oklch(76.8% 0.233 130.85);
+  --color-amber-600: oklch(64.8% 0.2 131.684);
+}
+html[data-theme='contrast'] {
+  --color-slate-50: oklch(100% 0.000 0);
+  --color-slate-100: oklch(100% 0.000 0);
+  --color-slate-200: oklch(100% 0.000 0);
+  --color-slate-300: oklch(97% 0.000 0);
+  --color-slate-400: oklch(88% 0.000 0);
+  --color-slate-500: oklch(70% 0.000 0);
+  --color-slate-600: oklch(55% 0.000 0);
+  --color-slate-700: oklch(42% 0.000 0);
+  --color-slate-800: oklch(22% 0.000 0);
+  --color-slate-900: oklch(10% 0.000 0);
+  --color-slate-950: oklch(0% 0.000 0);
+  --color-amber-300: oklch(90.5% 0.182 98.111);
+  --color-amber-400: oklch(85.2% 0.199 91.936);
+  --color-amber-500: oklch(79.5% 0.184 86.047);
+  --color-amber-600: oklch(68.1% 0.162 75.834);
+}
+html[data-theme='light'] {
+  color-scheme: light;
+  --color-slate-50: oklch(13% 0.010 257);
+  --color-slate-100: oklch(21% 0.010 257);
+  --color-slate-200: oklch(28% 0.010 257);
+  --color-slate-300: oklch(37% 0.040 257);
+  --color-slate-400: oklch(46% 0.040 257);
+  --color-slate-500: oklch(55% 0.040 257);
+  --color-slate-600: oklch(72% 0.040 257);
+  --color-slate-700: oklch(85% 0.040 257);
+  --color-slate-800: oklch(91% 0.040 257);
+  --color-slate-900: oklch(96% 0.040 257);
+  --color-slate-950: oklch(98.5% 0.040 257);
+  --color-amber-300: oklch(55.5% 0.163 48.998);
+  --color-amber-400: oklch(66.6% 0.179 58.318);
+  --color-amber-500: oklch(76.9% 0.188 70.08);
+  --color-amber-600: oklch(55.5% 0.163 48.998);
+  --color-emerald-300: oklch(50.8% 0.118 165.612);
+  --color-emerald-400: oklch(59.6% 0.145 163.225);
+  --color-rose-200: oklch(51.4% 0.222 16.935);
+  --color-rose-300: oklch(51.4% 0.222 16.935);
+  --color-rose-400: oklch(58.6% 0.253 17.585);
+  --color-sky-300: oklch(50% 0.134 242.749);
+}
+html { color-scheme: dark; }

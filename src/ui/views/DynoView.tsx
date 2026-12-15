@@ -4,7 +4,7 @@ import { DYNO_CHANNELS, MODE_NAMES, type DynoChannel, type DynoMode, type DynoRu
 import { STANDARD_NAMES, type CorrectionStandard } from '../../physics/dyno/correction';
 import { totalRatio } from '../../physics/dyno/vehicle';
 import { adoptRunTuned } from '../ecuActions';
-import { controlDyno, deleteRun, loadRuns, mbtSparkTable, resetDamage, saveRun, startDyno, stopDyno } from '../dynoActions';
+import { deleteRun, loadRuns, mbtSparkTable, resetDamage, saveRun, startDyno, stopDyno } from '../dynoActions';
 import { COMPONENT_NAMES, type DamageState } from '../../physics/engine/damage';
 import { loggerToCsv, peaks, pointsToCsv, POWER_UNITS, resample, runCorrection, TORQUE_UNITS } from '../dynoUtils';
 import { download } from '../exportUtils';
@@ -12,6 +12,9 @@ import { Chart } from '../components/Chart';
 import { Gauge } from '../components/Gauge';
 import { ParamField } from '../components/ParamField';
 import { Tip } from '../components/Tip';
+import { OperatorPanel } from '../components/OperatorPanel';
+import { ProgramEditor } from '../components/ProgramEditor';
+import { PROGRAM_PRESETS, type ProgramInput } from '../../physics/dyno/dynoSim';
 import { setPath, U, type ParamDef, type Unit } from '../params';
 
 const lin = (label: string, f: number): Unit => ({ label, to: (v) => v * f, from: (v) => v / f });
@@ -149,13 +152,21 @@ function Setup() {
           if (d.path.startsWith('test.step')) return T.mode === 'loadstep';
           if (d.path === 'test.idleDuration') return T.mode === 'idle';
           if (d.path === 'test.startRpm') return T.mode !== 'idle' && T.mode !== 'mapgrid' && T.mode !== 'steady';
-          if (d.path === 'test.throttle') return T.mode !== 'idle' && T.mode !== 'mapgrid';
+          if (d.path === 'test.throttle') return T.mode !== 'idle' && T.mode !== 'mapgrid' && T.mode !== 'program';
+          if (T.mode === 'program' && d.path === 'test.startRpm') return false;
           // with ECU the λ target comes from the calibration
           if (d.path === 'test.lambda') return !dyno.ecu.enabled;
           return true;
         })
           .map((d) => (d.path === 'test.throttle' && dyno.ecu.enabled ? { ...d, label: 'Fahrpedal', tip: 'Mit ECU gibt der Fahrhebel das Pedal vor; die ECU stellt daraus über die Pedalkennlinie (+ Leerlaufregelung) die Drosselklappe.' } : d))
           .map(field)}
+        {T.mode === 'program' && (
+          <ProgramEditor
+            program={T.program ?? (JSON.parse(JSON.stringify(PROGRAM_PRESETS[0].program)) as ProgramInput)}
+            ecu={dyno.ecu.enabled}
+            onChange={(v) => upd('test.program', v)}
+          />
+        )}
         {T.mode === 'mapgrid' && (
           <>
             <NumList label="Raster: Drehzahlen" values={T.gridRpm} min={600} max={12000} onChange={(v) => upd('test.gridRpm', v)} />
@@ -318,16 +329,13 @@ function Setup() {
 }
 
 function Instruments() {
-  const { dynoLast: s, dyno, dynoRunning, cfg } = useStore();
+  const { dynoLast: s, dyno, cfg } = useStore();
   const v = (k: DynoChannel) => (s ? s[k] : NaN);
   const chassis = dyno.type === 'chassis';
   const nMax = Math.max(Math.ceil((Math.max(dyno.test.endRpm, 6000) + 1000) / 1000) * 1000, 7000);
   const tMax = Math.ceil((cfg.layout.cylinders.length * 50) / 50) * 50 + 50;
   const pMax = Math.ceil((cfg.layout.cylinders.length * 30) / 50) * 50 + 50;
   const torque = chassis ? v('traction') : v('torqueMeas');
-  const [thr, setThr] = useState(dyno.test.throttle * 100);
-  const [rpmSet, setRpmSet] = useState(dyno.test.startRpm);
-  const [sc, setSc] = useState(true);
   const boosted = !!cfg.boost && cfg.boost.kind !== 'none';
   const hasTurbo = boosted && (cfg.boost.kind === 'turbo' || cfg.boost.kind === 'compound');
   const turboMax = cfg.boost.turbo.maxSpeed;
@@ -411,29 +419,9 @@ function Instruments() {
           </div>
         ))}
       </div>
-      {dyno.test.mode === 'manual' && dynoRunning && (
-        <div className="space-y-1 rounded border border-amber-600/50 p-2 text-xs">
-          <div className="font-semibold text-amber-300">Bedienpult</div>
-          <label className="flex items-center gap-2">
-            Fahrhebel
-            <input type="range" min={0} max={100} value={thr} className="flex-1" onChange={(e) => { setThr(Number(e.target.value)); controlDyno({ throttle: Number(e.target.value) / 100 }); }} />
-            <span className="w-10 text-right font-mono">{thr} %</span>
-          </label>
-          <label className="flex items-center gap-2">
-            Drehzahl-Soll
-            <input type="range" min={800} max={nMax} step={50} value={rpmSet} className="flex-1" onChange={(e) => { setRpmSet(Number(e.target.value)); controlDyno({ rpmSet: Number(e.target.value) }); }} />
-            <span className="w-16 text-right font-mono">{rpmSet}</span>
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={sc} onChange={(e) => { setSc(e.target.checked); controlDyno({ speedControl: e.target.checked }); }} />
-            Drehzahlregelung aktiv (aus: Bremse offen, Motor dreht frei hoch – Vorsicht!)
-          </label>
-          {dyno.ecu.enabled && (
-            <div className="flex gap-2">
-              <HoldButton label="Launch (halten)" title="Gedrückt halten: Launch-Control-Schalter (Begrenzung auf die Startdrehzahl)" on={(x) => controlDyno({ launch: x })} />
-              <HoldButton label="Kupplung (halten)" title="Gedrückt halten: Kupplungsschalter (Flat Shift bei Vollgas)" on={(x) => controlDyno({ clutch: x })} />
-            </div>
-          )}
+      {(dyno.test.mode === 'manual' || dyno.test.mode === 'program') && (
+        <div className="rounded border border-amber-600/50 p-2">
+          <OperatorPanel pedalHeight={170} />
         </div>
       )}
     </div>
@@ -451,12 +439,37 @@ function LiveCharts() {
     return {
       curve: idx.length > 1 ? [pick(L.rpm), pick(chassis ? L.traction : L.torqueMeas), pick(L.torqueTrue), pick(L.powerMeas), pick(L.powerTrue)] : null,
       time: [L.t.slice(), L.rpm.slice(), L.rpmSet.slice(), L.brake.slice(), L.throttle.slice()],
+      endurance: dyno.test.mode === 'program' ? [L.progTime.slice(), L.pistonTemp.slice(), L.valveTemp.slice(), L.egt.slice(), L.oil.slice(), L.coolant.slice(), L.rpm.slice(), L.pedal.slice()] : null,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [L, dynoTick, chassis]);
+  }, [L, dynoTick, chassis, dyno.test.mode]);
   if (!data) return <div className="rounded border border-slate-700 bg-slate-800/40 p-4 text-sm text-slate-400">Noch keine Messung. Prüfmodus wählen und <b>Messung starten</b>.</div>;
   return (
     <div className="grid grid-cols-1 gap-2 2xl:grid-cols-2">
+      {data.endurance && (
+        <div className="panel 2xl:col-span-2" data-testid="endurance-chart">
+          <Chart
+            title="Dauerlauf: Bauteil- und Medientemperaturen über der Dauerlauf-Zeit"
+            xLabel="min"
+            data={data.endurance}
+            series={[
+              { label: 'Kolben [°C]', color: '#f97316', scale: 'T' },
+              { label: 'Auslassventil [°C]', color: '#ef4444', scale: 'T' },
+              { label: 'Abgas Krümmer [°C]', color: '#a855f7', scale: 'T', width: 1 },
+              { label: 'Öl [°C]', color: '#eab308', scale: 'T' },
+              { label: 'Kühlmittel [°C]', color: '#38bdf8', scale: 'T' },
+              { label: 'n [1/min]', color: '#94a3b8', scale: 'n', width: 1, dash: [4, 3] },
+              { label: 'Pedal [%]', color: '#22c55e', scale: 'pct', width: 1 },
+            ]}
+            axes={[
+              { scale: 'T', label: '°C' },
+              { scale: 'n', label: '1/min' },
+              { scale: 'pct', label: '%', range: [0, 105], side: 1 },
+            ]}
+            height={280}
+          />
+        </div>
+      )}
       {data.curve && (
         <div className="panel">
           <Chart
@@ -698,25 +711,6 @@ function ResultTable({ r }: { r: DynoRunResult }) {
   );
 }
 
-function HoldButton({ label, title, on }: { label: string; title: string; on: (pressed: boolean) => void }) {
-  const [down, setDown] = useState(false);
-  const set = (x: boolean) => {
-    if (x === down) return;
-    setDown(x);
-    on(x);
-  };
-  return (
-    <button
-      className={`btn flex-1 ${down ? 'border-amber-400 text-amber-300' : ''}`}
-      onMouseDown={() => set(true)}
-      onMouseUp={() => set(false)}
-      onMouseLeave={() => set(false)}
-      title={title}
-    >
-      {label}
-    </button>
-  );
-}
 
 /** results of the map sweep (one row per grid point) */
 function GridTable({ r }: { r: DynoRunResult }) {

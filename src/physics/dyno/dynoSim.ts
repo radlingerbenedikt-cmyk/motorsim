@@ -70,7 +70,7 @@ import {
 } from './vehicle';
 
 export type DynoType = 'engine' | 'chassis';
-export type DynoMode = 'steady' | 'ramp' | 'inertia' | 'loadstep' | 'mapgrid' | 'idle' | 'manual';
+export type DynoMode = 'steady' | 'ramp' | 'inertia' | 'loadstep' | 'mapgrid' | 'idle' | 'manual' | 'program';
 
 export const MODE_NAMES: Record<DynoMode, string> = {
   steady: 'Stufentest (stationär, n = konst.)',
@@ -80,6 +80,7 @@ export const MODE_NAMES: Record<DynoMode, string> = {
   mapgrid: 'Kennfeld abfahren (Raster n × Last)',
   idle: 'Leerlauf / Motorstart (Bremse offen)',
   manual: 'Manuell (Fahrhebel + Drehzahlregler)',
+  program: 'Dauerlauf / Prüfprogramm',
 };
 
 /** physical starter motor (see header) */
@@ -90,6 +91,69 @@ export interface SparkTable {
   /** [°KW BTDC] */
   advance: number[];
 }
+
+/**
+ * One step of a test program (Dauerlauf): ramp to the speed and pedal, then hold.
+ * Times are endurance times (with time lapse the mechanics run faster, see ProgramInput).
+ */
+export interface ProgramStep {
+  rpm: number;
+  /** pedal (with ECU) or throttle (without) [%] */
+  pedal: number;
+  /** transition from the previous step [s] */
+  ramp: number;
+  /** hold time [s] */
+  hold: number;
+}
+
+export interface ProgramInput {
+  steps: ProgramStep[];
+  /** number of passes through the steps, 0 = until stopped */
+  repeat: number;
+  /**
+   * time lapse k ≥ 1: temperatures (coolant, oil, components) and component loading
+   * age k times faster than the simulated mechanics, the program clock runs k times
+   * faster. The engine cycles themselves stay real-time: the speed and charge settle
+   * within seconds, the thermal masses need minutes – so the endurance behaviour
+   * (piston and valve temperatures, oil, fatigue) is reproduced in a fraction of the
+   * time. Speed changes keep at least |Δn| / 2000 1/min per s of simulated time.
+   */
+  timeLapse: number;
+}
+
+export const PROGRAM_PRESETS: { id: string; name: string; program: ProgramInput }[] = [
+  {
+    id: 'warmup-full',
+    name: 'Warmlauf + Volllast-Dauerlauf',
+    program: {
+      repeat: 1,
+      timeLapse: 60,
+      steps: [
+        { rpm: 1500, pedal: 15, ramp: 5, hold: 300 },
+        { rpm: 3000, pedal: 40, ramp: 10, hold: 300 },
+        { rpm: 5500, pedal: 100, ramp: 20, hold: 900 },
+        { rpm: 2000, pedal: 10, ramp: 20, hold: 180 },
+      ],
+    },
+  },
+  {
+    id: 'alternating',
+    name: 'Wechsellast (Volllast / Schub)',
+    program: {
+      repeat: 10,
+      timeLapse: 30,
+      steps: [
+        { rpm: 6000, pedal: 100, ramp: 10, hold: 120 },
+        { rpm: 2500, pedal: 0, ramp: 10, hold: 60 },
+      ],
+    },
+  },
+  {
+    id: 'rated-power',
+    name: 'Nennleistungs-Dauerlauf',
+    program: { repeat: 1, timeLapse: 120, steps: [{ rpm: 6000, pedal: 100, ramp: 30, hold: 3600 }] },
+  },
+];
 
 export interface DynoTestInput {
   mode: DynoMode;
@@ -128,6 +192,8 @@ export interface DynoTestInput {
    * 0 = wastegate on its spring alone
    */
   boostTarget: number;
+  /** endurance / test program */
+  program: ProgramInput;
 }
 
 export interface DynoConfig {
@@ -192,6 +258,7 @@ export function defaultDynoConfig(): DynoConfig {
       idleStart: false,
       idleDuration: 10,
       boostTarget: 0,
+      program: JSON.parse(JSON.stringify(PROGRAM_PRESETS[0].program)) as ProgramInput,
     },
     inertiaCompensation: { dyno: true, engine: false },
     ecu: { enabled: false, vbat: 14 },
@@ -293,6 +360,8 @@ export const DYNO_CHANNELS = [
   { key: 'oilPressure', label: 'Öldruck', unit: 'bar' },
   { key: 'pistonTemp', label: 'Kolbentemperatur (max.)', unit: '°C' },
   { key: 'valveTemp', label: 'Auslassventil-Temperatur (max.)', unit: '°C' },
+  { key: 'progTime', label: 'Dauerlauf-Zeit (Zeitraffer)', unit: 'min' },
+  { key: 'progStep', label: 'Programmschritt', unit: '-' },
 ] as const;
 
 export type DynoChannel = (typeof DYNO_CHANNELS)[number]['key'];
@@ -378,10 +447,30 @@ export interface EcuLive {
 
 export interface ManualControl {
   throttle?: number;
+  /** test program: back from the operator's pedal to the programmed pedal */
+  programPedal?: boolean;
   rpmSet?: number;
   speedControl?: boolean;
   launch?: boolean;
   clutch?: boolean;
+}
+
+/** engine data groups that can change while a test runs (read by the cycle model every cycle) */
+export const LIVE_ENGINE_KEYS = ['injection', 'combustion', 'heat', 'friction', 'limits'] as const;
+export type LiveEngineKey = (typeof LIVE_ENGINE_KEYS)[number];
+
+export interface LiveUpdate {
+  ecu?: EcuConfig;
+  engine?: Partial<Pick<EngineConfig, LiveEngineKey>>;
+}
+
+/** copies src into target in place (nested objects too), so held references see the change */
+function assignDeep(target: Record<string, unknown>, src: Record<string, unknown>) {
+  for (const [k, v] of Object.entries(src)) {
+    const t = target[k];
+    if (v && typeof v === 'object' && !Array.isArray(v) && t && typeof t === 'object' && !Array.isArray(t)) assignDeep(t as Record<string, unknown>, v as Record<string, unknown>);
+    else target[k] = Array.isArray(v) ? [...v] : v;
+  }
 }
 
 type Phase = 'stabilize' | 'run' | 'coast' | 'done';
@@ -443,6 +532,12 @@ export class DynoSim {
   private corrSum: number[] | null = null;
   /** damage model (null: off) */
   readonly damage: DamageModel | null = null;
+  /** time lapse of the thermal and damage models (test program only, else 1) */
+  readonly timeLapse: number = 1;
+  /** test program state: pass, step, segment, endurance time [s] */
+  private prog = { pass: 0, step: 0, seg: 'ramp' as 'ramp' | 'hold', tSeg: 0, time: 0, fromRpm: 0, fromPedal: 0 };
+  /** operator's pedal overrides the programmed pedal */
+  private pedalOverride = false;
 
   /**
    * @param damage damage state of the engine from earlier runs (the engine keeps its
@@ -456,6 +551,15 @@ export class DynoSim {
     const T = dyno.test;
     // idle test: driver's foot off the pedal, the idle controller holds the speed
     this.throttle = T.mode === 'idle' ? 0 : T.throttle;
+    if (T.mode === 'program') {
+      const st0 = T.program.steps[0];
+      this.timeLapse = Math.max(T.program.timeLapse || 1, 1);
+      if (st0) {
+        this.throttle = Math.min(Math.max(st0.pedal / 100, 0), 1);
+        this.prog.fromRpm = st0.rpm;
+        this.prog.fromPedal = st0.pedal;
+      }
+    }
     if (dyno.ecu.enabled && ecu && FUELS[cfg.fuelId]?.kind === 'diesel')
       throw new Error('Die Standalone-ECU steuert Ottomotoren. Dieselmotoren bitte ohne ECU prüfen (Spritzbeginn-Kennlinie und λ als Last).');
     if (dyno.ecu.enabled && ecu) {
@@ -469,7 +573,7 @@ export class DynoSim {
         this.corrSum = new Array(e.tables[this.tunedId].z.length).fill(0);
       }
       const starting = T.mode === 'idle' && T.idleStart;
-      this.harness = new EcuHarness(e, !starting, T.throttle, dyno.faults);
+      this.harness = new EcuHarness(e, !starting, this.throttle, dyno.faults);
     }
     this.Je = cfg.masses.crankJ + cfg.masses.flywheelJ;
     this.Vd = makeGeometry(cfg.geometry).Vd * cfg.layout.cylinders.length;
@@ -492,7 +596,9 @@ export class DynoSim {
             ? T.idleStart
               ? 200
               : this.idleGuess()
-            : T.startRpm;
+            : T.mode === 'program'
+              ? T.program.steps[0]?.rpm ?? T.startRpm
+              : T.startRpm;
     this.sim = new EngineSim(cfg, this.engineOp(rpm0), settings);
     if (this.damage) this.sim.applyDamage(this.damage.s.leaks, this.damage.s.turboSeized);
     this.omega = this.shaftOmegaFromEngine(rpm0 * W);
@@ -566,6 +672,7 @@ export class DynoSim {
     if (T.mode === 'steady') return Math.max(...T.steadyPoints, T.startRpm);
     if (T.mode === 'mapgrid') return Math.max(...T.gridRpm, T.startRpm);
     if (T.mode === 'loadstep') return T.startRpm;
+    if (T.mode === 'program') return Math.max(...T.program.steps.map((x) => x.rpm), 1000);
     return T.endRpm;
   }
 
@@ -629,9 +736,40 @@ export class DynoSim {
   control(c: ManualControl) {
     if (c.launch !== undefined) this.launch = c.launch;
     if (c.clutch !== undefined) this.clutch = c.clutch;
-    if (c.throttle !== undefined) this.throttle = Math.min(Math.max(c.throttle, 0), 1);
+    if (c.throttle !== undefined) {
+      this.throttle = Math.min(Math.max(c.throttle, 0), 1);
+      if (this.dyno.test.mode === 'program') this.pedalOverride = true;
+    }
+    if (c.programPedal) this.pedalOverride = false;
     if (c.speedControl !== undefined) this.speedControl = c.speedControl;
     if (c.rpmSet !== undefined) this.setTarget(c.rpmSet, 0);
+  }
+
+  /**
+   * Live changes while the test runs: the ECU calibration (tables and settings; the
+   * learned long-term trim of the running ECU is kept) and the engine data that the
+   * cycle model reads every cycle (injection hardware, combustion, heat transfer,
+   * friction, component limits). Geometry, valves, pipes and charging build the gas
+   * network and need a new run. Returns the groups taken over.
+   */
+  liveUpdate(u: LiveUpdate): string[] {
+    const done: string[] = [];
+    const h = this.harness;
+    if (u.ecu && h && !this.tunedId) {
+      const e = cloneEcu(u.ecu);
+      e.tables.ltft = h.ecu.cfg.tables.ltft;
+      h.ecu.cfg = e;
+      done.push('ECU');
+    }
+    if (u.engine) {
+      for (const k of LIVE_ENGINE_KEYS) {
+        const v = u.engine[k];
+        if (v === undefined) continue;
+        assignDeep(this.cfg[k] as unknown as Record<string, unknown>, v as unknown as Record<string, unknown>);
+        done.push(k);
+      }
+    }
+    return done;
   }
 
   abort(message = 'abgebrochen') {
@@ -666,6 +804,20 @@ export class DynoSim {
       return { fraction: share * (this.steadyIdx / n), text: `Stufe ${this.steadyIdx + 1}/${n}: ${T.steadyPoints[this.steadyIdx] ?? ''} 1/min` };
     }
     if (T.mode === 'manual') return { fraction: 0, text: 'Manuell' };
+    if (T.mode === 'program') {
+      const P = T.program;
+      const g = this.prog;
+      const per = P.steps.reduce((a, x) => a + x.ramp + x.hold, 0);
+      const total = P.repeat > 0 ? per * P.repeat : 0;
+      const mm = (x: number) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+      const st = P.steps[g.step];
+      const pass = P.repeat > 0 ? ` · Durchlauf ${g.pass + 1}/${P.repeat}` : ` · Durchlauf ${g.pass + 1}`;
+      const ovr = this.pedalOverride ? ' · Pedal: Bediener' : '';
+      return {
+        fraction: total > 0 ? Math.min(g.time / total, 1) : 0,
+        text: `Dauerlauf ${mm(g.time)}${total > 0 ? ` / ${mm(total)}` : ''} · Schritt ${g.step + 1}/${P.steps.length}${st ? ` (${st.rpm} 1/min, ${st.pedal} %, ${g.seg === 'ramp' ? 'Übergang' : 'Halten'})` : ''}${pass}${ovr}`,
+      };
+    }
     if (T.mode === 'loadstep') return { fraction: Math.min(this.tPhase / Math.max(T.stepTime + T.stepHold, 1e-3), 1), text: this.tPhase < T.stepTime ? 'vor dem Sprung' : 'nach dem Sprung' };
     if (T.mode === 'idle')
       return { fraction: Math.min(this.tPhase / Math.max(T.idleDuration, 1e-3), 1), text: this.starterOn ? `Anlasser ${rpm.toFixed(0)} 1/min` : `Leerlauf ${rpm.toFixed(0)} 1/min` };
@@ -825,6 +977,8 @@ export class DynoSim {
         this.tPhase = 0;
         if (this.gridIdx >= pts.length) this.finishRun();
       }
+    } else if (T.mode === 'program') {
+      this.programSchedule(dt);
     } else if (T.mode === 'steady') {
       const pts = T.steadyPoints;
       const local = this.tPhase;
@@ -842,6 +996,54 @@ export class DynoSim {
         if (this.steadyIdx >= pts.length) this.finishRun();
       }
     }
+  }
+
+  /** test program: ramp/hold segments in simulated time, endurance clock k times faster */
+  private programSchedule(dt: number) {
+    const P = this.dyno.test.program;
+    const g = this.prog;
+    const st = P.steps[g.step];
+    if (!st) {
+      this.finishRun();
+      return;
+    }
+    const k = this.timeLapse;
+    const rampSim = Math.max(st.ramp / k, Math.abs(st.rpm - g.fromRpm) / 2000, 1e-3);
+    const holdSim = Math.max(st.hold / k, 0.3);
+    g.tSeg += dt;
+    let pedal: number;
+    if (g.seg === 'ramp') {
+      const f = Math.min(g.tSeg / rampSim, 1);
+      pedal = g.fromPedal + (st.pedal - g.fromPedal) * f;
+      this.setTarget(g.fromRpm + (st.rpm - g.fromRpm) * f, f < 1 ? (st.rpm - g.fromRpm) / rampSim : 0);
+      g.time += dt * (st.ramp / rampSim);
+      if (f >= 1) {
+        g.seg = 'hold';
+        g.tSeg = 0;
+      }
+    } else {
+      pedal = st.pedal;
+      this.setTarget(st.rpm, 0);
+      g.time += dt * (st.hold / holdSim);
+      if (g.tSeg >= holdSim) {
+        g.fromRpm = st.rpm;
+        g.fromPedal = st.pedal;
+        g.seg = 'ramp';
+        g.tSeg = 0;
+        g.step++;
+        if (g.step >= P.steps.length) {
+          g.step = 0;
+          g.pass++;
+          if (P.repeat > 0 && g.pass >= P.repeat) this.finishRun();
+        }
+      }
+    }
+    if (!this.pedalOverride) this.throttle = Math.min(Math.max(pedal / 100, 0), 1);
+  }
+
+  /** endurance time of the test program [s] */
+  get programTime(): number {
+    return this.prog.time;
   }
 
   private inMeasureWindow(): boolean {
@@ -922,7 +1124,7 @@ export class DynoSim {
     if (dm && !this.starterOn) {
       const nFail = dm.s.failures.length;
       const turboMax = r.boost ? r.boost.turbos.map((u) => u.rpmMax) : [];
-      dm.update(r, rpmE, 120 / Math.max(rpmE, 50), this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
+      dm.update(r, rpmE, (120 / Math.max(rpmE, 50)) * this.timeLapse, this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
       if (dm.s.failures.length > nFail) this.sim.applyDamage(dm.s.leaks, dm.s.turboSeized);
       if (dm.s.dead) {
         const f = dm.s.failures[dm.s.failures.length - 1];
@@ -986,7 +1188,11 @@ export class DynoSim {
     const qWall = r.Qwall * (rpmE / 120);
     const pFric = (r.fmep * this.Vd * rpmE * W) / (4 * Math.PI);
     const air = this.chassis ? { kind: 'vehicle' as const, airSpeed: this.omega * d.roller.radius, Tamb: this.op.ambient.T } : { kind: 'dyno' as const };
-    this.thermal.step(Dt, qWall, pFric, air);
+    // time lapse: the thermal masses integrate k·Dt in sub-steps of ≤ 1 s (explicit Euler,
+    // shortest time constant ≈ 10 s)
+    const DtTh = Dt * this.timeLapse;
+    const nTh = Math.max(Math.ceil(DtTh / 1), 1);
+    for (let k = 0; k < nTh; k++) this.thermal.step(DtTh / nTh, qWall, pFric, air);
     return this.record(r, { Tlc, Tmeas, alpha: alphaMean, Tem: sumTem / n, Fx, lossP: NaN });
   }
 
@@ -1177,6 +1383,8 @@ export class DynoSim {
       oilPressure: ds ? ds.oilPressure / 1e5 : NaN,
       pistonTemp: ds ? Math.max(...ds.pistonT) - 273.15 : NaN,
       valveTemp: ds ? Math.max(...ds.valveT) - 273.15 : NaN,
+      progTime: d.test.mode === 'program' ? this.prog.time / 60 : NaN,
+      progStep: d.test.mode === 'program' ? this.prog.step + 1 : NaN,
     };
     for (const c of DYNO_CHANNELS) this.samples[c.key].push(s[c.key]);
     if (this.inMeasureWindow() && this.dyno.test.mode === 'mapgrid' && r) {
@@ -1408,6 +1616,7 @@ export function runDynoTest(
   damage?: DamageState | null,
 ): DynoRunResult {
   if (dyno.test.mode === 'manual') throw new Error('Manueller Modus läuft nur interaktiv');
+  if (dyno.test.mode === 'program' && !(dyno.test.program.repeat > 0)) throw new Error('Endloses Prüfprogramm läuft nur interaktiv');
   const ds = new DynoSim(cfg, dyno, op, settings, ecu, damage);
   const s0 = ds.prepare();
   onSample?.(s0);

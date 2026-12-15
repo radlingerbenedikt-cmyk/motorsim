@@ -1,7 +1,9 @@
 import { useStore } from '../state/store';
 import { simClient } from '../worker/client';
 import { runDb, type StoredRun } from '../storage/db';
-import { DYNO_CHANNELS, type DynoChannel, type ManualControl } from '../physics/dyno/dynoSim';
+import { DYNO_CHANNELS, LIVE_ENGINE_KEYS, type DynoChannel, type LiveUpdate, type ManualControl } from '../physics/dyno/dynoSim';
+
+const LIVE_MAX = 80_000;
 
 /** Starts a dyno test in the worker; samples stream into the store (logger + instruments). */
 export async function startDyno() {
@@ -9,12 +11,17 @@ export async function startDyno() {
   if (s.dynoRunning || s.busy) return;
   const live = Object.fromEntries(DYNO_CHANNELS.map((c) => [c.key, [] as number[]])) as unknown as Record<DynoChannel, number[]>;
   s.set({ dynoRunning: true, busy: true, error: null, ecuLive: null, dynoLive: live, dynoLast: null, dynoResult: null, dynoStatus: { message: 'Motor wird auf Startdrehzahl gebracht …', fraction: 0 } });
+  s.set({ pedalOverride: false });
+  if (s.dyno.test.mode === 'manual') s.set({ pedal: Math.round(s.dyno.test.throttle * 100) });
+  const unsubscribe = watchLiveChanges();
   try {
     const r = await simClient.request<'dyno'>(
       { type: 'dyno', cfg: s.cfg, op: s.op, settings: s.settings, dyno: s.dyno, ecu: s.dyno.ecu.enabled ? s.ecu : undefined, damage: validDamage() },
       undefined,
       (samples, message, fraction, ecu) => {
         for (const smp of samples) for (const c of DYNO_CHANNELS) live[c.key].push(smp[c.key]);
+        // long endurance runs: keep the logger bounded (halve the resolution of the older record)
+        if (live.t.length > LIVE_MAX) for (const c of DYNO_CHANNELS) live[c.key] = live[c.key].filter((_, k) => k % 2 === 0);
         const st = useStore.getState();
         st.set({ ecuLive: ecu, dynoTick: st.dynoTick + 1, dynoLast: samples.length ? samples[samples.length - 1] : st.dynoLast, dynoStatus: { message, fraction } });
       },
@@ -27,8 +34,55 @@ export async function startDyno() {
   } catch (e) {
     useStore.getState().set({ error: (e as Error).message });
   } finally {
+    unsubscribe();
     useStore.getState().set({ dynoRunning: false, busy: false });
   }
+}
+
+/**
+ * While a test runs, edits of the ECU calibration and of the engine data the cycle model
+ * reads every cycle (injection hardware, combustion, heat transfer, friction, limits) go
+ * to the running engine at once (debounced 150 ms). Other engine edits need a new run.
+ */
+function watchLiveChanges(): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending: LiveUpdate = {};
+  const flush = () => {
+    timer = null;
+    if (pending.ecu || pending.engine) simClient.send({ type: 'dynoUpdate', update: pending });
+    pending = {};
+  };
+  const unsub = useStore.subscribe((st, prev) => {
+    if (!st.dynoRunning) return;
+    let changed = false;
+    if (st.ecu !== prev.ecu && st.dyno.ecu.enabled) {
+      pending.ecu = st.ecu;
+      changed = true;
+    }
+    if (st.cfg !== prev.cfg) {
+      for (const k of LIVE_ENGINE_KEYS) {
+        if (st.cfg[k] !== prev.cfg[k]) {
+          pending.engine = { ...pending.engine, [k]: st.cfg[k] };
+          changed = true;
+        }
+      }
+      const others = (Object.keys(st.cfg) as (keyof typeof st.cfg)[]).filter((k) => !(LIVE_ENGINE_KEYS as readonly string[]).includes(k) && k !== 'name' && st.cfg[k] !== prev.cfg[k]);
+      if (others.length) st.set({ liveNote: 'Diese Änderung (Geometrie, Ventile, Rohre, Aufladung, Kraftstoff) wirkt erst bei der nächsten Messung.' });
+    }
+    if (changed) {
+      st.set({ liveNote: null });
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, 150);
+    }
+  });
+  return () => {
+    if (timer) {
+      clearTimeout(timer);
+      flush();
+    }
+    unsub();
+    useStore.getState().set({ liveNote: null });
+  };
 }
 
 /** stored damage only if it belongs to the current engine (same cylinder count) */
@@ -49,6 +103,22 @@ export function stopDyno() {
 
 export function controlDyno(control: ManualControl) {
   simClient.send({ type: 'dynoControl', control });
+}
+
+/** operator's pedal: kept in the store (shared by the dyno view and the dashboard), sent to a running test */
+export function setPedal(v: number) {
+  const s = useStore.getState();
+  s.set({ pedal: v });
+  if (s.dynoRunning && (s.dyno.test.mode === 'manual' || s.dyno.test.mode === 'program')) {
+    controlDyno({ throttle: v / 100 });
+    if (s.dyno.test.mode === 'program') s.set({ pedalOverride: true });
+  }
+}
+
+/** test program: hand the pedal back to the program */
+export function releasePedal() {
+  controlDyno({ programPedal: true });
+  useStore.getState().set({ pedalOverride: false });
 }
 
 export async function loadRuns() {

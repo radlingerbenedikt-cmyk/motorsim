@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { LiveBadge } from './LiveBadge';
 import { useStore } from '../../state/store';
 import { ENGINE_GROUPS, OPERATING_GROUP, setPath, type ParamGroup } from '../params';
 import { ParamField } from './ParamField';
@@ -118,6 +119,9 @@ export function Sidebar() {
 
   return (
     <aside className="h-full w-[340px] max-w-full shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/60">
+      <div className="px-2 pt-2 empty:hidden">
+        <LiveBadge what="engine" />
+      </div>
       <PresetPicker />
       <Group g={OPERATING_GROUP} open>
         {OPERATING_GROUP.params.map((p) => (

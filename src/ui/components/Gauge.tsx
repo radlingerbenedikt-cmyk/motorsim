@@ -47,7 +47,7 @@ export function Gauge({ label, unit, value, min, max, red, cold, step, scaleDiv 
   return (
     <div className="flex flex-col items-center">
       <svg width="100%" viewBox={`0 0 ${size} ${size * 0.9}`} style={{ maxWidth: size }}>
-        <path d={arc(c, c, R, A0, A0 + SWEEP)} stroke="#334155" strokeWidth={6} fill="none" />
+        <path d={arc(c, c, R, A0, A0 + SWEEP)} stroke="var(--color-slate-700)" strokeWidth={6} fill="none" />
         {red !== undefined && red < max && <path d={arc(c, c, R, ang(red), A0 + SWEEP)} stroke="#dc2626" strokeWidth={6} fill="none" />}
         {cold !== undefined && cold > min && <path d={arc(c, c, R, A0, ang(cold))} stroke="#2563eb" strokeWidth={6} fill="none" />}
         {ticks.map((v) => {
@@ -56,19 +56,19 @@ export function Gauge({ label, unit, value, min, max, red, cold, step, scaleDiv 
           const [tx, ty] = polar(c, c, R - 22, ang(v));
           return (
             <g key={v}>
-              <line x1={x0} y1={y0} x2={x1} y2={y1} stroke="#cbd5e1" strokeWidth={1.5} />
-              <text x={tx} y={ty + 3} fontSize={size / 15} fill="#94a3b8" textAnchor="middle">
+              <line x1={x0} y1={y0} x2={x1} y2={y1} stroke="var(--color-slate-300)" strokeWidth={1.5} />
+              <text x={tx} y={ty + 3} fontSize={size / 15} fill="var(--color-slate-400)" textAnchor="middle">
                 {+(v / scaleDiv).toFixed(1)}
               </text>
             </g>
           );
         })}
-        <line x1={c} y1={c} x2={nx} y2={ny} stroke={over ? '#ef4444' : '#f59e0b'} strokeWidth={3} strokeLinecap="round" />
-        <circle cx={c} cy={c} r={5} fill="#f59e0b" />
-        <text x={c} y={c + R * 0.45} fontSize={size / 7.5} fill={over ? '#f87171' : isCold ? '#60a5fa' : '#f8fafc'} textAnchor="middle" fontFamily="monospace">
+        <line x1={c} y1={c} x2={nx} y2={ny} stroke={over ? '#ef4444' : 'var(--color-amber-500)'} strokeWidth={3} strokeLinecap="round" />
+        <circle cx={c} cy={c} r={5} fill="var(--color-amber-500)" />
+        <text x={c} y={c + R * 0.45} fontSize={size / 7.5} fill={over ? '#f87171' : isCold ? '#60a5fa' : 'var(--color-slate-50)'} textAnchor="middle" fontFamily="monospace">
           {valid ? value.toFixed(digits) : '–'}
         </text>
-        <text x={c} y={c + R * 0.68} fontSize={size / 13} fill="#94a3b8" textAnchor="middle">
+        <text x={c} y={c + R * 0.68} fontSize={size / 13} fill="var(--color-slate-400)" textAnchor="middle">
           {unit}
         </text>
       </svg>
