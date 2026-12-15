@@ -156,3 +156,15 @@ html[data-theme='light'] {
   --color-sky-300: oklch(50% 0.134 242.749);
 }
 html { color-scheme: dark; }
+
+/* warning lamps of the control desk */
+@keyframes lamp-blink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0.35; }
+}
+.lamp-crit {
+  animation: lamp-blink 0.9s steps(1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lamp-crit { animation: none; }
+}

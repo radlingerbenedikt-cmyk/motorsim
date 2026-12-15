@@ -10,11 +10,14 @@ import { MapEditor } from '../components/MapEditor';
 import { EcuLivePanel } from '../components/EcuLivePanel';
 import { LiveBadge } from '../components/LiveBadge';
 import { AdvisorPanel } from '../components/AdvisorPanel';
+import { WarningLamps } from '../components/WarningLamps';
+import { EnduranceCountdown, OilWearPanel } from '../components/EndurancePanel';
+import { isScreen, openSecondScreen } from '../screenSync';
 import { commitTable } from '../ecuActions';
 import { startDyno, stopDyno } from '../dynoActions';
 import { liveAxisInputs } from '../ecuLive';
 import { setPath } from '../params';
-import { DASH_PRESETS, loadDashboard, makeWidget, saveDashboard, WIDGET_NAMES, type Dashboard, type Widget, type WidgetKind } from '../dashboard/layout';
+import { DASH_PRESETS, loadDashboard, makeWidget, saveDashboard, SCREEN_KEY, WIDGET_NAMES, type Dashboard, type Widget, type WidgetKind } from '../dashboard/layout';
 
 const CH = Object.fromEntries(DYNO_CHANNELS.map((c) => [c.key, c])) as Record<DynoChannel, { key: DynoChannel; label: string; unit: string }>;
 const SERIES_COLORS = ['#f59e0b', '#38bdf8', '#ef4444', '#22c55e', '#a855f7', '#eab308', '#f472b6'];
@@ -493,10 +496,11 @@ function IconBtn({ children, onClick, t }: { children: ReactNode; onClick: () =>
 /* view                                                                */
 
 export function DashboardView() {
-  const [dash, setDash] = useState<Dashboard>(loadDashboard);
+  const key = isScreen() ? SCREEN_KEY : undefined;
+  const [dash, setDash] = useState<Dashboard>(() => loadDashboard(key));
   const [edit, setEdit] = useState(false);
   const [gridRef, { w: gw }] = useSize<HTMLDivElement>();
-  useEffect(() => saveDashboard(dash), [dash]);
+  useEffect(() => saveDashboard(dash, key), [dash, key]);
   const colW = gw / 12;
 
   const upd = (id: string, p: Partial<Widget>) => setDash((d) => ({ ...d, widgets: d.widgets.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
@@ -544,6 +548,12 @@ export function DashboardView() {
         return <TempsW />;
       case 'advisor':
         return <AdvisorPanel compact />;
+      case 'lamps':
+        return <WarningLamps compact={w.w < 8} />;
+      case 'endurance':
+        return <EnduranceCountdown />;
+      case 'oil':
+        return <OilWearPanel />;
     }
   };
 
@@ -599,8 +609,13 @@ export function DashboardView() {
             </option>
           ))}
         </select>
+        {!isScreen() && (
+          <button className="btn ml-auto" onClick={() => openSecondScreen()} title="Eigenes Dashboard-Fenster für den zweiten Monitor (läuft live mit)" data-testid="open-screen2">
+            🖥 Zweiter Bildschirm
+          </button>
+        )}
         <button
-          className="btn ml-auto"
+          className={`btn ${isScreen() ? 'ml-auto' : ''}`}
           onClick={() => {
             if (document.fullscreenElement) void document.exitFullscreen();
             else void document.documentElement.requestFullscreen?.();

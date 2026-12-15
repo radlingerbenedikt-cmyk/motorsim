@@ -2,7 +2,7 @@ import type { DynoChannel } from '../../physics/dyno/dynoSim';
 import type { TableId } from '../../physics/ecu/config';
 
 /** widget kinds of the user dashboard */
-export type WidgetKind = 'gauge' | 'value' | 'trend' | 'operator' | 'control' | 'program' | 'map' | 'ecuLive' | 'temps' | 'advisor';
+export type WidgetKind = 'gauge' | 'value' | 'trend' | 'operator' | 'control' | 'program' | 'map' | 'ecuLive' | 'temps' | 'advisor' | 'lamps' | 'endurance' | 'oil';
 
 export interface Widget {
   id: string;
@@ -42,6 +42,9 @@ export const WIDGET_NAMES: Record<WidgetKind, string> = {
   ecuLive: 'ECU live: was & warum',
   temps: 'Bauteiltemperaturen',
   advisor: 'Berater: Stellschrauben',
+  lamps: 'Warnlampen',
+  endurance: 'Belastbarkeit (Countdown)',
+  oil: 'Ölkreislauf & Verschleiß',
 };
 
 const DEFAULT_SIZE: Record<WidgetKind, [number, number]> = {
@@ -55,6 +58,9 @@ const DEFAULT_SIZE: Record<WidgetKind, [number, number]> = {
   ecuLive: [3, 8],
   temps: [3, 3],
   advisor: [3, 6],
+  lamps: [12, 1],
+  endurance: [3, 4],
+  oil: [3, 5],
 };
 
 let seq = 0;
@@ -81,6 +87,7 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
     make: () => ({
       rowH: 80,
       widgets: [
+        W('lamps', 12, 1),
         W('control', 3, 3),
         W('gauge', 2, 3, { ch: 'rpm' }),
         W('gauge', 2, 3, { ch: 'powerMeas' }),
@@ -96,6 +103,8 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
         W('value', 3, 1, { ch: 'egt' }),
         W('value', 3, 1, { ch: 'bsfc' }),
         W('temps', 3, 4),
+        W('endurance', 3, 4),
+        W('oil', 3, 5),
       ],
     }),
   },
@@ -105,6 +114,7 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
     make: () => ({
       rowH: 80,
       widgets: [
+        W('lamps', 12, 1),
         W('operator', 3, 4),
         W('map', 6, 7, { table: 've' }),
         W('advisor', 3, 5),
@@ -125,6 +135,7 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
     make: () => ({
       rowH: 80,
       widgets: [
+        W('lamps', 12, 1),
         W('gauge', 3, 4, { ch: 'rpm' }),
         W('gauge', 3, 4, { ch: 'torqueMeas' }),
         W('gauge', 3, 4, { ch: 'powerMeas' }),
@@ -140,13 +151,39 @@ export const DASH_PRESETS: { id: string; name: string; make: () => Dashboard }[]
       ],
     }),
   },
+  {
+    id: 'screen2',
+    name: 'Zweiter Bildschirm (Instrumente, Lampen, Countdown)',
+    make: () => ({
+      rowH: 90,
+      widgets: [
+        W('lamps', 12, 1),
+        W('gauge', 3, 4, { ch: 'rpm' }),
+        W('gauge', 3, 4, { ch: 'torqueMeas' }),
+        W('gauge', 3, 4, { ch: 'powerMeas' }),
+        W('endurance', 3, 4),
+        W('gauge', 2, 3, { ch: 'oil' }),
+        W('gauge', 2, 3, { ch: 'oilPressure' }),
+        W('gauge', 2, 3, { ch: 'egt' }),
+        W('gauge', 2, 3, { ch: 'pistonTemp' }),
+        W('gauge', 2, 3, { ch: 'lambda', min: 0.6, max: 1.4 }),
+        W('gauge', 2, 3, { ch: 'coolant' }),
+        W('trend', 8, 4, { chs: ['powerMeas', 'oil', 'pistonTemp', 'egt'], win: 120 }),
+        W('oil', 4, 4),
+        W('control', 3, 3),
+        W('operator', 3, 3),
+      ],
+    }),
+  },
 ];
 
 const KEY = 'motorsim.dashboard.v1';
+/** own layout for the second-screen window */
+export const SCREEN_KEY = 'motorsim.dashboard.screen2.v1';
 
-export function loadDashboard(): Dashboard {
+export function loadDashboard(key = KEY): Dashboard {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(key);
     if (raw) {
       const d = JSON.parse(raw) as Dashboard;
       if (Array.isArray(d.widgets) && typeof d.rowH === 'number') return d;
@@ -154,12 +191,12 @@ export function loadDashboard(): Dashboard {
   } catch {
     /* ignore */
   }
-  return DASH_PRESETS[0].make();
+  return (key === SCREEN_KEY ? DASH_PRESETS.find((p) => p.id === 'screen2') ?? DASH_PRESETS[0] : DASH_PRESETS[0]).make();
 }
 
-export function saveDashboard(d: Dashboard) {
+export function saveDashboard(d: Dashboard, key = KEY) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(d));
+    localStorage.setItem(key, JSON.stringify(d));
   } catch {
     /* ignore */
   }

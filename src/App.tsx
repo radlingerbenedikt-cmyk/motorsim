@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore, type Tab } from './state/store';
 import { Sidebar } from './ui/components/Sidebar';
 import { BuilderView } from './ui/views/BuilderView';
@@ -10,11 +10,15 @@ import { EcuView } from './ui/views/EcuView';
 import { ValidationView } from './ui/views/ValidationView';
 import { TrainingView } from './ui/views/TrainingView';
 import { CourseView } from './ui/views/CourseView';
+import { ThermoView } from './ui/views/ThermoView';
 import { setTheme, THEMES, useTheme } from './ui/theme';
+import { hostAlive, initScreenClient, initScreenHost, isScreen } from './ui/screenSync';
+import { controlDyno, releasePedal, setPedal, startDyno, stopDyno } from './ui/dynoActions';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'builder', label: 'Motor-Builder' },
   { id: 'point', label: 'Betriebspunkt & Indizierung' },
+  { id: 'thermo', label: 'Thermodynamik' },
   { id: 'sweep', label: 'Sweeps' },
   { id: 'ecu', label: 'ECU & Kennfelder' },
   { id: 'dyno', label: 'Prüfstand' },
@@ -24,8 +28,45 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'validation', label: 'Validierung' },
 ];
 
+/** second-screen window: dashboard only, live data from the main window */
+function ScreenApp() {
+  const status = useStore((s) => s.dynoStatus);
+  const running = useStore((s) => s.dynoRunning);
+  const [alive, setAlive] = useState(false);
+  useEffect(() => initScreenClient(), []);
+  useEffect(() => {
+    const t = setInterval(() => setAlive(hostAlive()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    document.title = 'MotorSim – Zweiter Bildschirm';
+  }, []);
+  return (
+    <div className="flex h-[100dvh] flex-col bg-slate-950 text-slate-100" data-testid="screen2">
+      <header className="flex items-center gap-3 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-sm">
+        <span className="font-semibold text-amber-400">MotorSim</span>
+        <span className="text-slate-400">Zweiter Bildschirm</span>
+        <span className={`flex items-center gap-1 text-xs ${alive ? 'text-emerald-400' : 'text-rose-400'}`} data-testid="screen2-link">
+          <span className={`inline-block h-2 w-2 rounded-full ${alive ? 'bg-emerald-400' : 'bg-rose-500'}`} />
+          {alive ? 'verbunden mit dem Hauptfenster' : 'kein Hauptfenster – MotorSim im anderen Fenster offen lassen'}
+        </span>
+        <span className="ml-auto truncate text-xs text-slate-400">{running ? `Messung läuft · ${status.message}` : status.message}</span>
+      </header>
+      <main className="min-h-0 flex-1 overflow-auto">
+        <DashboardView />
+      </main>
+    </div>
+  );
+}
+
 export default function App() {
+  return isScreen() ? <ScreenApp /> : <MainApp />;
+}
+
+function MainApp() {
   const { tab, set, progress, error, busy } = useStore();
+  // the main window owns the physics worker and feeds second-screen windows
+  useEffect(() => initScreenHost({ start: () => void startDyno(), stop: stopDyno, control: controlDyno, pedal: setPedal, release: releasePedal }), []);
   // phone/tablet: the parameter sidebar is a drawer over the content (desktop: column on the left)
   const [drawer, setDrawer] = useState(false);
   const hasSidebar = tab !== 'ecu' && tab !== 'training' && tab !== 'dashboard' && tab !== 'course';
@@ -99,6 +140,7 @@ export default function App() {
           {tab === 'dashboard' && <DashboardView />}
           {tab === 'training' && <TrainingView />}
           {tab === 'course' && <CourseView />}
+          {tab === 'thermo' && <ThermoView />}
           {tab === 'validation' && <ValidationView />}
         </main>
       </div>

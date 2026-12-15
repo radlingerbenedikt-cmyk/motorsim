@@ -1,5 +1,6 @@
 import { useStore } from '../state/store';
 import { runSig } from '../physics/tuning/course';
+import { isScreen, screenAction } from './screenSync';
 import { simClient } from '../worker/client';
 import { runDb, type StoredRun } from '../storage/db';
 import { DYNO_CHANNELS, LIVE_ENGINE_KEYS, type DynoChannel, type LiveUpdate, type ManualControl } from '../physics/dyno/dynoSim';
@@ -8,6 +9,7 @@ const LIVE_MAX = 80_000;
 
 /** Starts a dyno test in the worker; samples stream into the store (logger + instruments). */
 export async function startDyno() {
+  if (isScreen()) return screenAction({ name: 'start' });
   const s = useStore.getState();
   if (s.dynoRunning || s.busy) return;
   const live = Object.fromEntries(DYNO_CHANNELS.map((c) => [c.key, [] as number[]])) as unknown as Record<DynoChannel, number[]>;
@@ -99,15 +101,21 @@ export function resetDamage() {
 }
 
 export function stopDyno() {
+  if (isScreen()) return screenAction({ name: 'stop' });
   simClient.send({ type: 'dynoStop' });
 }
 
 export function controlDyno(control: ManualControl) {
+  if (isScreen()) return screenAction({ name: 'control', arg: control });
   simClient.send({ type: 'dynoControl', control });
 }
 
 /** operator's pedal: kept in the store (shared by the dyno view and the dashboard), sent to a running test */
 export function setPedal(v: number) {
+  if (isScreen()) {
+    useStore.getState().set({ pedal: v });
+    return screenAction({ name: 'pedal', arg: v });
+  }
   const s = useStore.getState();
   s.set({ pedal: v });
   if (s.dynoRunning && (s.dyno.test.mode === 'manual' || s.dyno.test.mode === 'program')) {
@@ -118,6 +126,7 @@ export function setPedal(v: number) {
 
 /** test program: hand the pedal back to the program */
 export function releasePedal() {
+  if (isScreen()) return screenAction({ name: 'release' });
   controlDyno({ programPedal: true });
   useStore.getState().set({ pedalOverride: false });
 }

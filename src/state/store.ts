@@ -46,7 +46,7 @@ export function saveCourseProgress(c: CourseProgress) {
   }
 }
 
-export type Tab = 'builder' | 'point' | 'sweep' | 'ecu' | 'dyno' | 'dashboard' | 'training' | 'course' | 'validation';
+export type Tab = 'builder' | 'point' | 'thermo' | 'sweep' | 'ecu' | 'dyno' | 'dashboard' | 'training' | 'course' | 'validation';
 
 /** running training scenario (Phase 7) */
 export interface TrainingState {
@@ -68,7 +68,7 @@ export interface SweepData {
   label: string;
 }
 
-interface State {
+export interface State {
   tab: Tab;
   cfg: EngineConfig;
   op: OperatingPoint;

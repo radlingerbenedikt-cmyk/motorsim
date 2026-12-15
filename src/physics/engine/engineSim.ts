@@ -634,6 +634,17 @@ export class EngineSim {
 
   /* ---------------- state ---------------- */
 
+  /** factor on the hydrodynamic friction term (oil viscosity relative to warm oil, dyno thermal model) */
+  private fricHydro = 1;
+
+  /**
+   * Oil viscosity effect on friction: the speed-proportional (hydrodynamic) Chen–Flynn
+   * term C·S̄p scales with this factor (1 = warm oil, the calibration state).
+   */
+  setFrictionHydroFactor(f: number) {
+    this.fricHydro = Number.isFinite(f) && f > 0 ? f : 1;
+  }
+
   /** Wall-temperature shift from the coolant/oil temperatures (dyno thermal model) [K]. */
   setWallOffsets(coolant: number, oil: number) {
     for (const c of this.cyls) {
@@ -1226,7 +1237,7 @@ export class EngineSim {
     const imepNet = Wnet / VdT;
     const imepGross = Wgross / VdT;
     const Sp = meanPistonSpeed(g, op.rpm);
-    const fmep = chenFlynnFmep(cfg.friction, pMaxMean, Sp);
+    const fmep = chenFlynnFmep(cfg.friction, pMaxMean, Sp) + cfg.friction.C * Sp * (this.fricHydro - 1);
     // supercharger drive work taken from the crankshaft (like friction)
     const Tsc = boostRes ? boostRes.scPower / omega : 0;
     const bmep = imepNet - fmep - (Tsc * 4 * Math.PI) / VdT;

@@ -25,8 +25,9 @@
  *
  * Coupling to the cycle model: the gas-side wall temperatures shift with the fluid
  * temperatures (head and liner with the coolant, piston with the oil), i.e. constant
- * wall-to-fluid temperature drop. Cold-start oil viscosity effects on friction are
- * not modelled (Chen–Flynn coefficients refer to a warm engine).
+ * wall-to-fluid temperature drop. Oil viscosity acts on the friction: the hydrodynamic
+ * Chen–Flynn term scales with (μ(T_oil)/μ(100 °C))^0.5 (damage.ts, hydroFrictionFactor),
+ * so a cold engine has more friction (and heats its oil faster), hot oil less.
  */
 
 export interface ThermalInput {

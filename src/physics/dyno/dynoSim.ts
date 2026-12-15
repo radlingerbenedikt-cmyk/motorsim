@@ -50,7 +50,7 @@ import { cloneEcu } from '../ecu/config';
 import { EcuHarness } from '../ecu/harness';
 import type { FaultSet } from '../ecu/faults';
 import { FUELS } from '../thermo/fuels';
-import { COMPONENT_NAMES, DamageModel, type DamageState } from '../engine/damage';
+import { COMPONENT_NAMES, DEFAULT_LIMITS, DamageModel, forecastLimits, hydroFrictionFactor, oilCircuit, type DamageState } from '../engine/damage';
 import type { EcuInfo, EcuSensors } from '../ecu/standalone';
 import { cloneTable, lookup, lookupCells, type EcuTable } from '../ecu/tables';
 import { makeGeometry } from '../engine/geometry';
@@ -360,6 +360,17 @@ export const DYNO_CHANNELS = [
   { key: 'oilPressure', label: 'Öldruck', unit: 'bar' },
   { key: 'pistonTemp', label: 'Kolbentemperatur (max.)', unit: '°C' },
   { key: 'valveTemp', label: 'Auslassventil-Temperatur (max.)', unit: '°C' },
+  { key: 'oilFlow', label: 'Ölfördermenge Pumpe', unit: 'l/min' },
+  { key: 'oilFlowBearing', label: 'Öldurchsatz Lager', unit: 'l/min' },
+  { key: 'oilVisc', label: 'Ölviskosität (dynamisch)', unit: 'mPa·s' },
+  { key: 'oilFilm', label: 'Schmierfilm-Kennzahl Λ', unit: '-' },
+  { key: 'fricFactor', label: 'Reibungsfaktor aus Ölviskosität', unit: '×' },
+  { key: 'fmep', label: 'Reibmitteldruck', unit: 'bar' },
+  { key: 'wearRate', label: 'Verschleißrate (1 = Normalbetrieb)', unit: '×' },
+  { key: 'wearHours', label: 'Verschleiß (Äquivalent-Betriebsstunden)', unit: 'h' },
+  { key: 'ttOil', label: 'Zeit bis Öl kritisch (bei dieser Last)', unit: 's' },
+  { key: 'ttPiston', label: 'Zeit bis Kolbenschaden (bei dieser Last)', unit: 's' },
+  { key: 'ttValve', label: 'Zeit bis Auslassventil-Grenze (bei dieser Last)', unit: 's' },
   { key: 'progTime', label: 'Dauerlauf-Zeit (Zeitraffer)', unit: 'min' },
   { key: 'progStep', label: 'Programmschritt', unit: '-' },
 ] as const;
@@ -667,6 +678,8 @@ export class DynoSim {
   }
 
   /** highest engine speed the test asks for [1/min] */
+  private fricF = 1;
+
   private maxTestRpm(): number {
     const T = this.dyno.test;
     if (T.mode === 'steady') return Math.max(...T.steadyPoints, T.startRpm);
@@ -1116,6 +1129,9 @@ export class DynoSim {
     }
     if (this.harness) this.harness.apply(this.sim, this.last, this.harnessInputs(rpmE, this.lastDt));
     this.sim.setPortWallTemp(this.thermal.s.Tc);
+    // oil viscosity → hydrodynamic friction (cold oil: more friction, hot oil: less)
+    this.fricF = hydroFrictionFactor(this.cfg.limits ?? DEFAULT_LIMITS, this.thermal.s.To);
+    this.sim.setFrictionHydroFactor(this.fricF);
     this.sim.setOperatingPoint(this.engineOp(rpmE));
     const r = this.sim.runCycle(false);
     this.last = r;
@@ -1289,6 +1305,12 @@ export class DynoSim {
     const b = r?.boost ?? null;
     const tu = b?.turbos ?? [];
     const ds = this.damage?.s ?? null;
+    // oil circuit (also without the damage model) and endurance forecast at this load
+    const lim = this.cfg.limits ?? DEFAULT_LIMITS;
+    const oc = r && Number.isFinite(rpmTrue) ? oilCircuit(lim, rpmTrue, th.To) : null;
+    const oilF = { T: th.To, Tc: th.Tc, q: th.qOil, UA: this.thermal.p.oilCoolerUA, C: this.thermal.p.oilCapacity };
+    const fc = !r ? null : this.damage ? this.damage.forecast(oilF) : forecastLimits({ ...oilF, Tcrit: lim.oil.maxTemp ?? 423.15 }, null, null);
+    const cap = (x: number) => (Number.isFinite(x) ? x : 3600);
     const kr = (i: number) => (inf && i < inf.knockRetard.length ? -inf.knockRetard[i] : NaN);
     const nC = this.sim.nCyl;
     const s: DynoSample = {
@@ -1383,6 +1405,17 @@ export class DynoSim {
       oilPressure: ds ? ds.oilPressure / 1e5 : NaN,
       pistonTemp: ds ? Math.max(...ds.pistonT) - 273.15 : NaN,
       valveTemp: ds ? Math.max(...ds.valveT) - 273.15 : NaN,
+      oilFlow: oc ? oc.Q * 60000 : NaN,
+      oilFlowBearing: oc ? oc.Qb * 60000 : NaN,
+      oilVisc: oc ? oc.mu * 1000 : NaN,
+      oilFilm: ds && ds.film !== undefined ? ds.film : NaN,
+      fricFactor: this.fricF,
+      fmep: r ? r.fmep / 1e5 : NaN,
+      wearRate: ds && ds.wearRate !== undefined ? ds.wearRate : NaN,
+      wearHours: ds && ds.wearHours !== undefined ? ds.wearHours : NaN,
+      ttOil: fc ? cap(fc.oil) : NaN,
+      ttPiston: fc && ds ? cap(fc.piston) : NaN,
+      ttValve: fc && ds ? cap(fc.valve) : NaN,
       progTime: d.test.mode === 'program' ? this.prog.time / 60 : NaN,
       progStep: d.test.mode === 'program' ? this.prog.step + 1 : NaN,
     };

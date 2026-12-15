@@ -14,6 +14,9 @@ import { ParamField } from '../components/ParamField';
 import { Tip } from '../components/Tip';
 import { OperatorPanel } from '../components/OperatorPanel';
 import { AdvisorPanel } from '../components/AdvisorPanel';
+import { WarningLamps } from '../components/WarningLamps';
+import { EnduranceCountdown, OilWearPanel } from '../components/EndurancePanel';
+import { openSecondScreen } from '../screenSync';
 import { ProgramEditor } from '../components/ProgramEditor';
 import { PROGRAM_PRESETS, type ProgramInput } from '../../physics/dyno/dynoSim';
 import { setPath, U, type ParamDef, type Unit } from '../params';
@@ -974,9 +977,23 @@ export function DynoView() {
             <div className="h-full bg-amber-400 transition-all" style={{ width: `${dynoStatus.fraction * 100}%` }} />
           </div>
           <span className="text-xs text-slate-400">{dynoStatus.message}</span>
+          <button className="btn ml-auto" onClick={() => openSecondScreen()} title="Dashboard in einem eigenen Fenster für den zweiten Monitor öffnen (läuft live mit)">
+            🖥 Zweiter Bildschirm
+          </button>
+        </div>
+        <div className="panel">
+          <WarningLamps />
         </div>
         <div className="panel">
           <Instruments />
+        </div>
+        <div className="grid gap-3 lg:grid-cols-2">
+          <div className="panel">
+            <EnduranceCountdown />
+          </div>
+          <div className="panel">
+            <OilWearPanel />
+          </div>
         </div>
         <div className="panel">
           <AdvisorPanel />

@@ -266,6 +266,33 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
 - **Wissen** (`src/physics/tuning/knowledge.ts`): Erklärungen zu Zündwinkel, Klopfen, Lambda, Füllung/VE, Einspritzventilen, Ladedruck und Wastegate-Regelung, Lader, Downpipe, Ladeluftkühler (Wirkungsgrad, Druckverlust, Volumen), Spülung, Abgas- und Kolbentemperatur, Öl. Jeweils mit Faustregeln und dem Ort der Einstellung in der App.
 - **Tuning-Kurs** (Reiter „Tuning-Kurs“, `src/physics/tuning/course.ts`): sechs geführte Lektionen am Kursmotor (2,0 l Turbo, 440er Ventile, 0,8 bar Serie): Grundlagen (Zündung früher/später, mager unter Ladedruck), Stage 1 (nur Software), Stage 2 (Downpipe + großer Ladeluftkühler), größerer Lader + Einspritzventile (inkl. dem typischen Fehler „Ventile getauscht, ECU-Daten nicht“), Spülung/Nockenwelle, Thermik im Dauerlauf. Jeder Schritt erklärt, gibt eine Aufgabe und prüft nach der Messung automatisch: Der Kurs merkt sich, mit welchem Stand gemessen wurde, vergleicht mit dem Referenzlauf der Lektion und nennt Ziele wie Klopfrücknahme, Temperatur vor Turbine, Tastverhältnis und Laderdrehzahl. Der Fortschritt bleibt im Browser gespeichert.
 
+### Überwachung: Warnlampen, Countdown, Ölkreislauf, zweiter Bildschirm, Thermodynamik
+
+- **Warnlampen** am Prüfstand und im Dashboard: Klopfen, Abgastemperatur / Auslassventil, Spitzendruck gegen Kopfdichtungsgrenze, Kolben, Öltemperatur, Öldruck, Kühlmittel, Verschleiß, Turbolader, Begrenzer, Zündaussetzer. Die Zustände sind aus / Hinweis / Warnung / kritisch; „kritisch“ blinkt, außer bei reduzierter Bewegung.
+- **Belastungs-Countdown**: Er zeigt, wie viele Sekunden der Motor die momentane Last noch aushält, bis das Öl seine Grenztemperatur erreicht (Standard 150 °C), der Kolben schmilzt oder das Auslassventil überhitzt. Öl und Ventil werden geschlossen gelöst. Beim Kolben läuft das steigende Öl mit. Ab einer Stunde zeigt er „dauerfest“.
+- **Ölkreislauf und Verschleiß**
+  - Die Ölviskosität (Vogel-Gleichung) bestimmt den Pumpendruck und das Überdruckventil.
+  - Sie bestimmt die Fördermenge gesamt und durch die Lager.
+  - Sie bestimmt den hydrodynamischen Reibanteil: Reibfaktor (μ/μ_ref)^0,5, begrenzt 0,5…3.
+  - Die Verschleißrate ist das Produkt aus vier Faktoren:
+    - Kolbengeschwindigkeit: (c_m / 15 m/s)².
+    - Schmierfilm-Kennzahl Λ.
+    - Öldruckreserve gegen den Bedarf (0,5 bar je 1000 1/min).
+    - Öltemperatur über 130 °C (Verdopplung je 10 K).
+  - Die Verschleißzonen sind „normal“, „erhöht“ und „hoch“; aufsummiert werden äquivalente Betriebsstunden.
+  - Neue Messkanäle: oilFlow, oilVisc, oilFilm, fricFactor, fmep, wearRate, wearHours, ttOil, ttPiston, ttValve.
+- **Zweiter Bildschirm**
+  - Der Knopf „🖥 Zweiter Bildschirm“ (Prüfstand oder Dashboard) öffnet ein eigenes Fenster `?screen=dash`. Über die Window-Management-API wird es, wenn erlaubt, direkt auf dem zweiten Monitor platziert.
+  - Das Fenster hat ein eigenes Layout mit Lampen, Instrumenten, Countdown, Ölpanel, Start/Stopp und Gaspedal.
+  - Das Hauptfenster rechnet und muss offen bleiben. Beide Fenster sind über BroadcastChannel live synchron, in beide Richtungen.
+- **Reiter „Thermodynamik“**
+  - p-V-Diagramm (linear und doppelt-logarithmisch) mit idealem Gleichraumprozess.
+  - T-s-Diagramm der geschlossenen Ladung.
+  - Energiebilanz: Nutzarbeit, Reibung, Ladungswechsel, Wand, Abgas.
+  - Wirkungsgrade.
+  - Polytropenexponent über dem Kurbelwinkel.
+  - Ölviskosität, Öldruck und Reibfaktor über der Temperatur.
+
 ### Bekannte Grenzen (bewusst, werden in späteren Phasen geschlossen)
 
 - Keine Dissoziation im verbrannten Gas: Die Spitzentemperatur der verbrannten Zone liegt um ≈ 100–150 K zu hoch,

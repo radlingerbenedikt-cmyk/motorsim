@@ -47,6 +47,24 @@
  *     (hydrodynamic lubrication rule, Affenzeller & Gläser "Lagerung und Schmierung
  *     von Verbrennungsmotoren"). Deficit → bearing damage D_b += deficit·dt/1.5 s →
  *     spun bearing / seizure.
+ *     Delivery: Q_pump = V_p·n·η_vol·condition; the relief valve opens at p_relief and
+ *     bypasses Q_pump − Q_bearing back to the sump, Q_bearing = p·K·wear/μ.
+ * 10. Wear (no single failure, a rate): relative wear rate against cruising (= 1),
+ *       w = f_cm · f_film · f_p · f_T
+ *     f_cm   = (c_m / 15 m/s)²            ring/liner wear grows with sliding speed and
+ *                                         inertia load (Pischinger: c_m > 20 m/s is the
+ *                                         high-wear range of production engines)
+ *     f_film = 1 + 6·(1 − Λ)² for Λ < 1    bearing film parameter
+ *              Λ = √( (μ/μ_ref)·(n/3000) / (p_max/60 bar) )  (Hersey/Sommerfeld number
+ *              relative to a warm engine at 3000 1/min, 60 bar; Λ < 1 = towards mixed
+ *              friction: hot thin oil, low speed at high load, "Untertourig")
+ *     f_p    = 1 + 3·(1.5 − p/p_req)/1.5 below 1.5× the required oil pressure
+ *     f_T    = 2^((T_oil − 130 °C)/10 K) above 130 °C (oil ageing, Arrhenius rule)
+ *     Accumulated as equivalent operating hours.
+ * 11. Endurance forecast: with the heat inputs of the current cycle held constant the
+ *     first-order models of oil (τ_o = C_o/UA_oc, T_o,∞ = T_c + Q̇_oil/UA_oc), piston crown
+ *     (τ_p = C_p·R_p, following the rising oil) and exhaust valve (τ_v = 3 s) are
+ *     integrated forward: time until oil limit, piston melting and valve limit.
  */
 import type { EngineResult } from './engineSim';
 import type { EngineConfig } from './config';
@@ -75,16 +93,20 @@ export interface EngineLimits {
     bearingWear: number;
     /** pump condition: factor on the delivery (1 = new) */
     pumpCondition: number;
+    /** critical oil temperature (film breakdown, oil coking) [K] */
+    maxTemp?: number;
   };
 }
 
 export const DEFAULT_LIMITS: EngineLimits = {
   pistonMeltTemp: 790,
-  exhaustValveMaxTemp: 1150,
+  // 21-4N / Nimonic 80A valve head: ≈ 900–950 °C admissible (the model's valve runs at
+  // ≈ 860–910 °C at rated power of the standard engine)
+  exhaustValveMaxTemp: 1200,
   rodTensileLimit: 26000,
   headGasketPressure: 125e5,
   pistonCapacity: 180,
-  oil: { pumpDisplacement: 12e-6, reliefPressure: 5e5, nu40: 64, nu100: 10.5, bearingWear: 1, pumpCondition: 1 },
+  oil: { pumpDisplacement: 12e-6, reliefPressure: 5e5, nu40: 64, nu100: 10.5, bearingWear: 1, pumpCondition: 1, maxTemp: 423.15 },
 };
 
 export type ComponentId =
@@ -135,6 +157,22 @@ export interface DamageState {
   turbo: number[];
   bearing: number;
   oilPressure: number;
+  /** pump delivery and flow through the bearings [m³/s]; relief valve open */
+  oilFlow?: number;
+  oilFlowBearing?: number;
+  oilRelief?: boolean;
+  /** dynamic viscosity of the oil [Pa·s] */
+  oilVisc?: number;
+  /** bearing film parameter Λ (1 = warm engine at 3000 1/min, < 1 towards mixed friction) */
+  film?: number;
+  /** relative wear rate (1 = cruising) and its factors */
+  wearRate?: number;
+  wearF?: { cm: number; film: number; press: number; temp: number };
+  /** accumulated wear in equivalent operating hours */
+  wearHours?: number;
+  /** heat flow into each piston crown of the last cycle [W] and steady exhaust valve temperatures [K] */
+  pistonQ?: number[];
+  valveTss?: number[];
   /** cylinders with a leak (piston hole, burnt valve, gasket) */
   leaks: number[];
   turboSeized: boolean[];
@@ -155,6 +193,16 @@ export function newDamageState(nCyl: number, nTurbo = 0, Toil = 360): DamageStat
     turbo: new Array(nTurbo).fill(0),
     bearing: 0,
     oilPressure: 0,
+    oilFlow: 0,
+    oilFlowBearing: 0,
+    oilRelief: false,
+    oilVisc: NaN,
+    film: 1,
+    wearRate: 0,
+    wearF: { cm: 1, film: 1, press: 1, temp: 1 },
+    wearHours: 0,
+    pistonQ: new Array(nCyl).fill(0),
+    valveTss: new Array(nCyl).fill(Toil + 300),
     leaks: new Array(nCyl).fill(0),
     turboSeized: new Array(nTurbo).fill(false),
     failures: [],
@@ -170,14 +218,62 @@ export function oilViscosity(nu40: number, nu100: number, T: number): number {
   return A * Math.exp(B / Math.max(T - C, 20)) * 1e-6 * 850;
 }
 
+/** reference viscosity: SAE 5W-30 at 100 °C [Pa·s] */
+export const OIL_VISC_REF = oilViscosity(64, 10.5, 373.15);
+// leakage conductance K calibrated: 3.5 bar at 3000 1/min, 100 °C, new engine
+const K_LEAK = (12e-6 * 50 * 0.9 * OIL_VISC_REF) / 3.5e5;
+
+export interface OilCircuit {
+  /** oil pressure [Pa] */
+  p: number;
+  /** pump delivery [m³/s] */
+  Q: number;
+  /** flow through the bearings [m³/s] (rest bypasses through the relief valve) */
+  Qb: number;
+  relief: boolean;
+  /** dynamic viscosity [Pa·s] */
+  mu: number;
+}
+
+/** oil pump, relief valve and bearing leakage at engine speed and oil temperature */
+export function oilCircuit(lim: EngineLimits, rpm: number, Toil: number): OilCircuit {
+  const o = lim.oil;
+  const Q = o.pumpDisplacement * (Math.max(rpm, 0) / 60) * 0.9 * o.pumpCondition;
+  const mu = oilViscosity(o.nu40, o.nu100, Toil);
+  const G = (K_LEAK * o.bearingWear) / mu;
+  const pFree = Q / G;
+  const relief = pFree > o.reliefPressure;
+  const p = relief ? o.reliefPressure : pFree;
+  return { p, Q, Qb: p * G, relief, mu };
+}
+
 /** oil pressure [Pa] at engine speed and oil temperature */
 export function oilPressure(lim: EngineLimits, rpm: number, Toil: number): number {
-  const o = lim.oil;
-  const Q = o.pumpDisplacement * (rpm / 60) * 0.9 * o.pumpCondition;
-  // leakage conductance K calibrated: 3.5 bar at 3000 1/min, 100 °C, new engine
-  const K = (12e-6 * 50 * 0.9 * oilViscosity(64, 10.5, 373.15)) / 3.5e5;
-  const p = (Q * oilViscosity(o.nu40, o.nu100, Toil)) / (K * o.bearingWear);
-  return Math.min(p, o.reliefPressure);
+  return oilCircuit(lim, rpm, Toil).p;
+}
+
+/** required oil pressure of the bearings [Pa] (0.5 bar per 1000 1/min) */
+export const oilPressureNeed = (rpm: number) => 0.5e5 * (rpm / 1000);
+
+/** friction factor of the hydrodynamic term from the oil viscosity (warm oil = 1) */
+export function hydroFrictionFactor(lim: EngineLimits, Toil: number): number {
+  const r = oilViscosity(lim.oil.nu40, lim.oil.nu100, Toil) / OIL_VISC_REF;
+  // Petroff: bearing friction ∝ μ·n; with the film getting thicker the shear rate falls,
+  // the engine-level exponent is ≈ 0.5 (motored friction at 20 °C oil ≈ 1.6–2× of the warm
+  // engine, Shayler et al. SAE 2005-01-1654); capped at 3 (pressure relief limits the flow)
+  return Math.min(Math.max(Math.pow(r, 0.5), 0.5), 3);
+}
+
+/** wear-rate classification */
+export function wearZone(rate: number): 'normal' | 'erhöht' | 'hoch' {
+  return rate < 1.5 ? 'normal' : rate < 3 ? 'erhöht' : 'hoch';
+}
+
+export interface Forecast {
+  /** seconds until the limit at the current load; Infinity: stays below */
+  oil: number;
+  piston: number;
+  valve: number;
 }
 
 /** leak C_D·A of a damaged cylinder [m²] per component */
@@ -248,6 +344,7 @@ export class DamageModel {
       const Qp = (c.Qwall * this.fPiston * fk) / Math.max(120 / rpm, 1e-3);
       const Tss = Toil + Qp * this.Rp;
       const tau = L.pistonCapacity * this.Rp;
+      if (s.pistonQ) s.pistonQ[i] = Qp;
       s.pistonT[i] += (Tss - s.pistonT[i]) * Math.min(dt / tau, 1);
       if (s.pistonT[i] > L.pistonMeltTemp)
         this.fail('piston', i + 1, t, 'Kolbenboden über Schmelztemperatur: Wärmestrom (Verbrennung, Klopfen) größer als die Kühlung über Ringe/Ölspritzdüse. Loch im Kolbenboden, Kompressionsverlust, Blow-by.', [
@@ -273,6 +370,7 @@ export class DamageModel {
       if (Number.isFinite(c.TexhValve)) {
         const Tseat = Tcool + 150;
         const Tv = Tseat + 0.85 * (c.TexhValve - Tseat);
+        if (s.valveTss) s.valveTss[i] = Tv;
         s.valveT[i] += (Tv - s.valveT[i]) * Math.min(dt / 3, 1);
         s.valveOverT[i] = s.valveT[i] > L.exhaustValveMaxTemp ? s.valveOverT[i] + dt : 0;
         if (s.valveOverT[i] > 2)
@@ -355,8 +453,28 @@ export class DamageModel {
         }
       });
     // 9) oil pressure and bearings
-    s.oilPressure = oilPressure(L, rpm, Toil);
-    const need = 0.5e5 * (rpm / 1000);
+    const oc = oilCircuit(L, rpm, Toil);
+    s.oilPressure = oc.p;
+    s.oilFlow = oc.Q;
+    s.oilFlowBearing = oc.Qb;
+    s.oilRelief = oc.relief;
+    s.oilVisc = oc.mu;
+    const need = oilPressureNeed(rpm);
+    // 10) wear rate
+    const cm = (this.cfg.geometry.stroke * rpm) / 30;
+    const pMaxMean = r.cylinders.reduce((a, c) => a + (c ? c.pMax : 0), 0) / Math.max(n, 1);
+    const film = Math.sqrt(((oc.mu / OIL_VISC_REF) * (Math.max(rpm, 1) / 3000)) / Math.max(pMaxMean / 60e5, 0.3));
+    const pr = need > 0 ? oc.p / need : 9;
+    const wf = {
+      cm: (cm / 15) ** 2,
+      film: film < 1 ? 1 + 6 * (1 - film) ** 2 : 1,
+      press: pr < 1.5 ? 1 + (3 * (1.5 - Math.max(pr, 0))) / 1.5 : 1,
+      temp: Toil > 403.15 ? Math.pow(2, (Toil - 403.15) / 10) : 1,
+    };
+    s.film = film;
+    s.wearF = wf;
+    s.wearRate = rpm > 300 ? wf.cm * wf.film * wf.press * wf.temp : 0;
+    s.wearHours = (s.wearHours ?? 0) + (s.wearRate * dt) / 3600;
     if (s.oilPressure < need && rpm > 300) {
       s.bearing += ((need - s.oilPressure) / need) * (dt / 1.5);
       if (s.bearing >= 1)
@@ -368,4 +486,75 @@ export class DamageModel {
         ], true);
     } else s.bearing = Math.max(s.bearing - dt / 600, 0);
   }
+
+  /** time until oil / piston / valve limits at the current load (see forecastLimits) */
+  forecast(oil: { T: number; Tc: number; q: number; UA: number; C: number }, horizon = 3600): Forecast {
+    const s = this.s;
+    const L = this.lim;
+    const o = { ...oil, Tcrit: L.oil.maxTemp ?? 423.15 };
+    if (this.Rp === 0 || !s.pistonQ || !s.valveTss) return forecastLimits(o, null, null, horizon);
+    return forecastLimits(
+      o,
+      { T: s.pistonT, Q: s.pistonQ, R: this.Rp, C: L.pistonCapacity, Tcrit: L.pistonMeltTemp },
+      { T: s.valveT, Tss: s.valveTss, tau: 3, Tcrit: L.exhaustValveMaxTemp },
+      horizon,
+    );
+  }
+}
+
+/**
+ * Time until oil, piston crown and exhaust valve reach their limits when the heat inputs of
+ * the current cycle are held (see 11. in the header). Oil: lumped model against the coolant
+ * (held at its current temperature). Horizon: `horizon` seconds (Infinity beyond).
+ */
+export function forecastLimits(
+  oil: { T: number; Tc: number; q: number; UA: number; C: number; Tcrit: number },
+  piston: { T: number[]; Q: number[]; R: number; C: number; Tcrit: number } | null,
+  valve: { T: number[]; Tss: number[]; tau: number; Tcrit: number } | null,
+  horizon = 3600,
+): Forecast {
+  const out: Forecast = { oil: Infinity, piston: Infinity, valve: Infinity };
+  // oil: closed form T(t) = T∞ + (T0 − T∞)·e^(−t/τ)
+  const tauO = oil.C / Math.max(oil.UA, 1e-6);
+  const TinfO = oil.Tc + oil.q / Math.max(oil.UA, 1e-6);
+  const oilAt = (t: number) => TinfO + (oil.T - TinfO) * Math.exp(-t / tauO);
+  if (oil.T >= oil.Tcrit) out.oil = 0;
+  else if (TinfO > oil.Tcrit) out.oil = -tauO * Math.log((TinfO - oil.Tcrit) / (TinfO - oil.T));
+  if (out.oil > horizon) out.oil = Infinity;
+  // valve: closed form per cylinder
+  if (valve)
+    for (let i = 0; i < valve.T.length; i++) {
+      const T0 = valve.T[i];
+      const Ts = valve.Tss[i];
+      let t = Infinity;
+      if (T0 >= valve.Tcrit) t = 0;
+      else if (Ts > valve.Tcrit) t = -valve.tau * Math.log((Ts - valve.Tcrit) / (Ts - T0));
+      out.valve = Math.min(out.valve, t);
+    }
+  // piston: follows the rising oil – integrate (hottest cylinder first)
+  if (piston) {
+    const tauP = piston.C * piston.R;
+    for (let i = 0; i < piston.T.length; i++) {
+      let T = piston.T[i];
+      if (T >= piston.Tcrit) {
+        out.piston = 0;
+        break;
+      }
+      // quick reject: even with the oil at its final value the crown stays below the limit
+      if (Math.max(TinfO, oil.T) + piston.Q[i] * piston.R < piston.Tcrit) continue;
+      let t = 0;
+      while (t < Math.min(horizon, out.piston)) {
+        const h = Math.min(t < 60 ? 0.25 : 2, tauP / 2);
+        const Tss = oilAt(t) + piston.Q[i] * piston.R;
+        T += (Tss - T) * (1 - Math.exp(-h / tauP));
+        t += h;
+        if (T >= piston.Tcrit) {
+          out.piston = Math.min(out.piston, t);
+          break;
+        }
+      }
+    }
+  }
+  if (out.valve > horizon) out.valve = Infinity;
+  return out;
 }
