@@ -31,6 +31,13 @@ export function loadPreset(id: string) {
     ecu: defaultEcuConfig(ecuEngineData(cfg)),
     dyno: {
       ...s.dyno,
+      // eddy-current brake sized for the engine (30 % reserve on power and torque, above the redline)
+      brake: {
+        ...s.dyno.brake,
+        Pmax: Math.max(s.dyno.brake.Pmax, Math.ceil((1.3 * p.reference.powerKW) / 10) * 10e3),
+        Tsat: Math.max(s.dyno.brake.Tsat, Math.ceil((1.3 * p.reference.torqueNm) / 50) * 50),
+        nMax: Math.max(s.dyno.brake.nMax, p.redline + 1000),
+      },
       faults: null,
       spark: { rpm: p.sparkTable.map(([r]) => r), advance: p.sparkTable.map(([, a]) => a) },
       test: {

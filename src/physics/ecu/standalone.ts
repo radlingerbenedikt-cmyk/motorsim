@@ -228,6 +228,8 @@ export function sparkRetardFor(eff: number): number {
 export class StandaloneEcu {
   cfg: EcuConfig;
   st: EcuState;
+  /** offset on the boost target [kPa] ("Spielwiese" on the dyno; 0 = calibration) */
+  boostTrim = 0;
 
   constructor(cfg: EcuConfig, running = true) {
     this.cfg = cfg;
@@ -572,6 +574,7 @@ export class StandaloneEcu {
         const pFull = lookup(T.boostTarget, { ...inp, pedal: 100 });
         boostTarget = Math.max((loadTarget / 100) * pFull, lookup(T.boostTarget, { ...inp, pedal: 0 }));
       }
+      boostTarget += this.boostTrim;
       boostErr = boostTarget - s.map;
       if (b.enabled) {
         // feed-forward over (n, p_soll); the y axis of the table is the target pressure

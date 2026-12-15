@@ -68,9 +68,10 @@ import {
   type RollerInput,
   type VehicleInput,
 } from './vehicle';
+import { defaultRoad, RoadVehicle, type RoadInput, type RoadSummary } from './road';
 
 export type DynoType = 'engine' | 'chassis';
-export type DynoMode = 'steady' | 'ramp' | 'inertia' | 'loadstep' | 'mapgrid' | 'idle' | 'manual' | 'program';
+export type DynoMode = 'steady' | 'ramp' | 'inertia' | 'loadstep' | 'mapgrid' | 'idle' | 'manual' | 'program' | 'road';
 
 export const MODE_NAMES: Record<DynoMode, string> = {
   steady: 'Stufentest (stationär, n = konst.)',
@@ -81,7 +82,26 @@ export const MODE_NAMES: Record<DynoMode, string> = {
   idle: 'Leerlauf / Motorstart (Bremse offen)',
   manual: 'Manuell (Fahrhebel + Drehzahlregler)',
   program: 'Dauerlauf / Prüfprogramm',
+  road: 'Streckenfahrt (virtuelles Fahrzeug)',
 };
+
+/**
+ * "Spielwiese": simple trims on top of the calibration, switched on by the user –
+ * more/less fuel, boost and spark, live while the test runs. Without ECU they act on the
+ * bench set points (λ, spark table, bench boost controller), with ECU on its outputs
+ * (injected fuel, spark) and on its boost target.
+ */
+export interface PlayTrim {
+  enabled: boolean;
+  /** fuel [%]: +10 = 10 % more fuel (richer) */
+  fuel: number;
+  /** boost [bar] added to the target */
+  boost: number;
+  /** spark [°KW]: + = earlier */
+  spark: number;
+}
+
+export const NO_PLAY: PlayTrim = { enabled: false, fuel: 0, boost: 0, spark: 0 };
 
 /** physical starter motor (see header) */
 export const STARTER = { T0: 120, n0: 450, nOff: 650 };
@@ -194,6 +214,8 @@ export interface DynoTestInput {
   boostTarget: number;
   /** endurance / test program */
   program: ProgramInput;
+  /** road / track simulation (virtual vehicle, engine dyno) */
+  road: RoadInput;
 }
 
 export interface DynoConfig {
@@ -221,6 +243,8 @@ export interface DynoConfig {
   ccvSeed: number;
   /** hidden plant-side faults of the training mode (null: none) */
   faults?: FaultSet | null;
+  /** "Spielwiese": fuel / boost / spark trims (optional, live) */
+  play?: PlayTrim;
 }
 
 export function defaultDynoConfig(): DynoConfig {
@@ -259,12 +283,14 @@ export function defaultDynoConfig(): DynoConfig {
       idleDuration: 10,
       boostTarget: 0,
       program: JSON.parse(JSON.stringify(PROGRAM_PRESETS[0].program)) as ProgramInput,
+      road: defaultRoad(),
     },
     inertiaCompensation: { dyno: true, engine: false },
     ecu: { enabled: false, vbat: 14 },
     damage: true,
     ccv: false,
     ccvSeed: 1,
+    play: { ...NO_PLAY },
   };
 }
 
@@ -373,6 +399,13 @@ export const DYNO_CHANNELS = [
   { key: 'ttValve', label: 'Zeit bis Auslassventil-Grenze (bei dieser Last)', unit: 's' },
   { key: 'progTime', label: 'Dauerlauf-Zeit (Zeitraffer)', unit: 'min' },
   { key: 'progStep', label: 'Programmschritt', unit: '-' },
+  { key: 'roadSpeed', label: 'Fahrzeuggeschwindigkeit (Strecke)', unit: 'km/h' },
+  { key: 'gear', label: 'Gang (Strecke)', unit: '-' },
+  { key: 'roadKm', label: 'Laufleistung (mit Zeitraffer)', unit: 'km' },
+  { key: 'roadPos', label: 'Position in der Runde', unit: 'km' },
+  { key: 'roadGrade', label: 'Steigung', unit: '%' },
+  { key: 'roadBrake', label: 'Fahrzeugbremse', unit: '%' },
+  { key: 'roadLap', label: 'Runde', unit: '-' },
 ] as const;
 
 export type DynoChannel = (typeof DYNO_CHANNELS)[number]['key'];
@@ -444,6 +477,8 @@ export interface DynoRunResult {
   ecu: { ltft: EcuTable; tunedId: TableId | null; tuned: EcuTable | null; hits: number[] | null } | null;
   /** damage state at the end of the run (post-mortem), null with the damage model off */
   damage: DamageState | null;
+  /** road / track simulation: lap times, mileage, consumption */
+  road?: RoadSummary | null;
 }
 
 /** ECU snapshot for the live display ("what did the ECU do and why") */
@@ -464,6 +499,8 @@ export interface ManualControl {
   speedControl?: boolean;
   launch?: boolean;
   clutch?: boolean;
+  /** "Spielwiese" trims */
+  play?: PlayTrim;
 }
 
 /** engine data groups that can change while a test runs (read by the cycle model every cycle) */
@@ -559,6 +596,19 @@ export class DynoSim {
   private prog = { pass: 0, step: 0, seg: 'ramp' as 'ramp' | 'hold', tSeg: 0, time: 0, fromRpm: 0, fromPedal: 0 };
   /** operator's pedal overrides the programmed pedal */
   private pedalOverride = false;
+  /** road / track simulation: virtual vehicle with driver (null: other modes) */
+  road: RoadVehicle | null = null;
+  /** effective engine torque of the running cycle (road simulation) */
+  private curTe = 0;
+  /** "Spielwiese" trims in effect */
+  private play: PlayTrim = { ...NO_PLAY };
+  /** manifold boost (gauge) while no boost trim acts: reference of the "Dampf" knob [Pa] */
+  private boostRef = NaN;
+  /**
+   * boost offset in effect [bar]: follows the knob at 0.15 bar/s (a target step larger than
+   * the integral window of the bench boost controller would otherwise stall it)
+   */
+  private playBoost = 0;
 
   /**
    * @param damage damage state of the engine from earlier runs (the engine keeps its
@@ -582,6 +632,11 @@ export class DynoSim {
         this.prog.fromPedal = st0.pedal;
       }
     }
+    if (T.mode === 'road') {
+      if (dyno.type === 'chassis') throw new Error('Die Streckenfahrt läuft auf dem Motorprüfstand: das Fahrzeug ist virtuell, die Bremse lässt den Motor der Fahrzeugdrehzahl folgen. Bitte Motorprüfstand wählen.');
+      this.timeLapse = Math.max(T.road.timeLapse || 1, 1);
+      this.throttle = Math.min(Math.max(T.road.pedalMax / 100, 0), 1);
+    }
     if (dyno.ecu.enabled && ecu && FUELS[cfg.fuelId]?.kind === 'diesel')
       throw new Error('Die Standalone-ECU steuert Ottomotoren. Dieselmotoren bitte ohne ECU prüfen (Spritzbeginn-Kennlinie und λ als Last).');
     if (dyno.ecu.enabled && ecu) {
@@ -598,6 +653,13 @@ export class DynoSim {
       this.harness = new EcuHarness(e, !starting, this.throttle, dyno.faults);
     }
     this.Je = cfg.masses.crankJ + cfg.masses.flywheelJ;
+    if (T.mode === 'road') {
+      // automatic shift speed: just below the redline, or below the ECU's soft limiter
+      const lim = this.harness ? Math.min(engineRedline(cfg), this.harness.ecu.cfg.limiter.soft - 100) : engineRedline(cfg);
+      const rho = op.ambient.p / (287.05 * op.ambient.T);
+      this.road = new RoadVehicle(T.road, dyno.vehicle, this.Je, lim, rho);
+    }
+    this.setPlay(dyno.play ?? NO_PLAY);
     const geo = makeGeometry(cfg.geometry);
     this.Vd = geo.Vd * cfg.layout.cylinders.length;
     // shaft revolutions per working cycle: four-stroke 2, two-stroke 1, Wankel chamber 3
@@ -623,7 +685,9 @@ export class DynoSim {
               : this.idleGuess()
             : T.mode === 'program'
               ? T.program.steps[0]?.rpm ?? T.startRpm
-              : T.startRpm;
+              : T.mode === 'road' && this.road
+                ? this.road.launchRpm
+                : T.startRpm;
     this.sim = new EngineSim(cfg, this.engineOp(rpm0), settings);
     if (this.damage) this.sim.applyDamage(this.damage.s.leaks, this.damage.s.turboSeized);
     this.omega = this.shaftOmegaFromEngine(rpm0 * W);
@@ -666,14 +730,34 @@ export class DynoSim {
 
   private engineOp(rpm: number): OperatingPoint {
     const h = this.harness;
+    const pl = this.play;
     return {
       ...this.op,
       rpm,
       throttle: h ? h.throttle : this.throttle,
-      lambda: this.dyno.test.lambda,
-      sparkAdvance: this.sparkAt(rpm),
+      // "Spielwiese" without ECU: fuel trim on λ, spark offset, boost offset on the bench controller
+      lambda: this.dyno.test.lambda / Math.max(1 + pl.fuel / 100, 0.2),
+      sparkAdvance: this.sparkAt(rpm) + pl.spark,
+      boostTarget: this.benchBoostTarget(),
       vva: h ? { ...h.vva } : this.op.vva,
     };
+  }
+
+  /** bench boost target (gauge) incl. the "Spielwiese" offset (without ECU) [Pa] */
+  private benchBoostTarget(): number | null {
+    const base = this.op.boostTarget ?? null;
+    const b = this.cfg.boost;
+    if (this.harness || !this.playBoost || !b || (b.kind !== 'turbo' && b.kind !== 'compound')) return base;
+    // without a bench target the wastegate alone sets the boost: the offset counts from the
+    // boost the engine had before the knob was turned (else from the spring pressure)
+    const ref = base ?? (Number.isFinite(this.boostRef) ? this.boostRef : b.turbo.wastegate.springPressure);
+    return Math.max(ref + this.playBoost * 1e5, 0);
+  }
+
+  /** "Spielwiese" trims (live): bench set points or ECU outputs */
+  private setPlay(p: PlayTrim) {
+    this.play = p.enabled ? { ...p } : { ...NO_PLAY };
+    if (this.harness) this.harness.trim = { fuel: 1 + this.play.fuel / 100, spark: this.play.spark, boostKpa: this.play.boost * 100 };
   }
 
   /** idle speed target of the ECU at the initial coolant temperature */
@@ -700,6 +784,7 @@ export class DynoSim {
     if (T.mode === 'mapgrid') return Math.max(...T.gridRpm, T.startRpm);
     if (T.mode === 'loadstep') return T.startRpm;
     if (T.mode === 'program') return Math.max(...T.program.steps.map((x) => x.rpm), 1000);
+    if (T.mode === 'road' && this.road) return Math.max(this.road.shiftRpm, this.road.launchRpm, engineRedline(this.cfg));
     return T.endRpm;
   }
 
@@ -770,6 +855,7 @@ export class DynoSim {
     if (c.programPedal) this.pedalOverride = false;
     if (c.speedControl !== undefined) this.speedControl = c.speedControl;
     if (c.rpmSet !== undefined) this.setTarget(c.rpmSet, 0);
+    if (c.play) this.setPlay(c.play);
   }
 
   /**
@@ -870,6 +956,7 @@ export class DynoSim {
     this.Vd = geo.Vd * c.layout.cylinders.length;
     this.rpc = geo.revsPerCycle;
     this.Je = c.masses.crankJ + c.masses.flywheelJ;
+    this.road?.setEngineInertia(this.Je);
     this.ctrl.retune(this.inertiaAtShaft());
     // energy bookkeeping: the flywheel may have changed its inertia
     this.energy.ke0 += this.kineticEnergy() - ke;
@@ -920,6 +1007,18 @@ export class DynoSim {
       return {
         fraction: total > 0 ? Math.min(g.time / total, 1) : 0,
         text: `Dauerlauf ${mm(g.time)}${total > 0 ? ` / ${mm(total)}` : ''} · Schritt ${g.step + 1}/${P.steps.length}${st ? ` (${st.rpm} 1/min, ${st.pedal} %, ${g.seg === 'ramp' ? 'Übergang' : 'Halten'})` : ''}${pass}${ovr}`,
+      };
+    }
+    if (T.mode === 'road' && this.road) {
+      const rv = this.road;
+      const R = T.road;
+      const seg = rv.segmentAt(rv.x).seg;
+      const lapF = rv.x / Math.max(R.segments.reduce((a, x) => a + x.length, 0), 1);
+      const km = (rv.distance / 1000) * this.timeLapse;
+      const st = rv.state === 'launch' ? 'Anfahren' : rv.state === 'shift' ? 'Schalten' : rv.brake > 0 ? 'Bremsen' : `${Math.round(rv.pedal * 100)} % Gas`;
+      return {
+        fraction: R.laps > 0 ? Math.min((rv.lap + lapF) / R.laps, 1) : 0,
+        text: `${R.name}: Runde ${rv.lap + 1}${R.laps > 0 ? `/${R.laps}` : ''} · ${seg.name ?? ''} ${seg.grade ? `${seg.grade > 0 ? '+' : ''}${seg.grade} %` : ''} · ${(rv.v * 3.6).toFixed(0)} km/h · ${rv.gear}. Gang · ${st} · ${km.toFixed(km < 10 ? 2 : 0)} km${this.timeLapse > 1 ? ` (Zeitraffer ${this.timeLapse}×)` : ''}`,
       };
     }
     if (T.mode === 'loadstep') return { fraction: Math.min(this.tPhase / Math.max(T.stepTime + T.stepHold, 1e-3), 1), text: this.tPhase < T.stepTime ? 'vor dem Sprung' : 'nach dem Sprung' };
@@ -1083,6 +1182,11 @@ export class DynoSim {
       }
     } else if (T.mode === 'program') {
       this.programSchedule(dt);
+    } else if (T.mode === 'road' && this.road) {
+      const c = this.road.step(dt, this.curTe, rpmE);
+      this.setTarget(c.rpm, c.rpmRate);
+      this.throttle = Math.min(Math.max(c.pedal, 0), 1);
+      if (c.finished) this.finishRun();
     } else if (T.mode === 'steady') {
       const pts = T.steadyPoints;
       const local = this.tPhase;
@@ -1209,6 +1313,8 @@ export class DynoSim {
     }
     const off = this.thermal.wallOffsets();
     this.sim.setWallOffsets(off.coolant, off.oil);
+    const dB = 0.15 * this.lastDt;
+    this.playBoost += Math.min(Math.max(this.play.boost - this.playBoost, -dB), dB);
     // map sweep: load controller on the operator input (pedal or throttle), once per cycle
     if (mode === 'mapgrid' && d.test.gridLoadKind === 'map' && this.phase === 'run' && this.last) {
       const cur = this.gridList()[this.gridIdx];
@@ -1243,6 +1349,9 @@ export class DynoSim {
     // starter motor (idle/start mode): linear characteristic
     const Tst = this.starterOn ? Math.max(STARTER.T0 * (1 - rpmE / STARTER.n0), 0) : 0;
     const Te = r.torque + Tst;
+    this.curTe = r.torque;
+    if (!this.play.boost && !this.playBoost && r.boost) this.boostRef = r.pPlenumMean - this.op.ambient.p;
+    if (this.road && this.phase === 'run') this.road.fuelKg += r.mFuel;
     const Dt = (2 * Math.PI * this.rpc) / Math.max(this.engineOmega(), 1);
     this.lastDt = Dt;
     const nSub = Math.max(Math.ceil(Dt / 0.001), 4);
@@ -1414,7 +1523,7 @@ export class DynoSim {
       alpha: (m.alpha * f) / W,
       throttle: this.phase === 'coast' ? 0 : (h ? h.throttle : this.throttle) * 100,
       // effective spark: mean over the cylinders after the knock retard
-      spark: r ? (inf && h && h.last ? h.last.out.spark.reduce((x, y) => x + y, 0) / h.last.out.spark.length : this.sparkAt(rpmTrue)) : NaN,
+      spark: r ? (inf && h && h.last ? h.last.out.spark.reduce((x, y) => x + y, 0) / h.last.out.spark.length : this.sparkAt(rpmTrue) + this.play.spark) : NaN,
       lambda: r ? (h && h.last ? h.last.sensors.lambda : lamExh) : NaN,
       torqueLC: ch ? NaN : m.Tlc,
       torqueMeas: m.Tmeas,
@@ -1509,6 +1618,13 @@ export class DynoSim {
       ttValve: fc && ds ? cap(fc.valve) : NaN,
       progTime: d.test.mode === 'program' ? this.prog.time / 60 : NaN,
       progStep: d.test.mode === 'program' ? this.prog.step + 1 : NaN,
+      roadSpeed: this.road ? this.road.v * 3.6 : NaN,
+      gear: this.road ? this.road.gear : NaN,
+      roadKm: this.road ? (this.road.distance / 1000) * this.timeLapse : NaN,
+      roadPos: this.road ? this.road.x / 1000 : NaN,
+      roadGrade: this.road ? this.road.grade : NaN,
+      roadBrake: this.road ? this.road.brake * 100 : NaN,
+      roadLap: this.road ? this.road.lap + 1 : NaN,
     };
     for (const c of DYNO_CHANNELS) this.samples[c.key].push(s[c.key]);
     if (this.inMeasureWindow() && this.dyno.test.mode === 'mapgrid' && r) {
@@ -1652,6 +1768,7 @@ export class DynoSim {
           }
         : null,
       damage: this.damage ? structuredClone(this.damage.s) : null,
+      road: this.road ? this.road.summary(this.timeLapse, this.sim.fuel.density) : null,
     };
   }
 
@@ -1741,6 +1858,7 @@ export function runDynoTest(
 ): DynoRunResult {
   if (dyno.test.mode === 'manual') throw new Error('Manueller Modus läuft nur interaktiv');
   if (dyno.test.mode === 'program' && !(dyno.test.program.repeat > 0)) throw new Error('Endloses Prüfprogramm läuft nur interaktiv');
+  if (dyno.test.mode === 'road' && !(dyno.test.road.laps > 0)) throw new Error('Endlose Streckenfahrt läuft nur interaktiv');
   const ds = new DynoSim(cfg, dyno, op, settings, ecu, damage);
   const s0 = ds.prepare();
   onSample?.(s0);

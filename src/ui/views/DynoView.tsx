@@ -3,6 +3,7 @@ import { useStore, type PowerUnit, type TorqueUnit } from '../../state/store';
 import { DYNO_CHANNELS, MODE_NAMES, type DynoChannel, type DynoMode, type DynoRunResult } from '../../physics/dyno/dynoSim';
 import { STANDARD_NAMES, type CorrectionStandard } from '../../physics/dyno/correction';
 import { totalRatio } from '../../physics/dyno/vehicle';
+import { engineRedline } from '../../physics/engine/config';
 import { adoptRunTuned } from '../ecuActions';
 import { deleteRun, loadRuns, mbtSparkTable, resetDamage, saveRun, startDyno, stopDyno } from '../dynoActions';
 import { COMPONENT_NAMES, type DamageState } from '../../physics/engine/damage';
@@ -18,6 +19,8 @@ import { WarningLamps } from '../components/WarningLamps';
 import { EnduranceCountdown, OilWearPanel } from '../components/EndurancePanel';
 import { openSecondScreen } from '../screenSync';
 import { ProgramEditor } from '../components/ProgramEditor';
+import { RoadEditor, RoadLive, RoadResult } from '../components/RoadPanel';
+import { PlayPanel } from '../components/PlayPanel';
 import { PROGRAM_PRESETS, type ProgramInput } from '../../physics/dyno/dynoSim';
 import { setPath, U, type ParamDef, type Unit } from '../params';
 
@@ -155,8 +158,8 @@ function Setup() {
           if (d.path === 'test.endRpm') return T.mode === 'ramp' || T.mode === 'inertia';
           if (d.path.startsWith('test.step')) return T.mode === 'loadstep';
           if (d.path === 'test.idleDuration') return T.mode === 'idle';
-          if (d.path === 'test.startRpm') return T.mode !== 'idle' && T.mode !== 'mapgrid' && T.mode !== 'steady';
-          if (d.path === 'test.throttle') return T.mode !== 'idle' && T.mode !== 'mapgrid' && T.mode !== 'program';
+          if (d.path === 'test.startRpm') return T.mode !== 'idle' && T.mode !== 'mapgrid' && T.mode !== 'steady' && T.mode !== 'road';
+          if (d.path === 'test.throttle') return T.mode !== 'idle' && T.mode !== 'mapgrid' && T.mode !== 'program' && T.mode !== 'road';
           if (T.mode === 'program' && d.path === 'test.startRpm') return false;
           // with ECU the λ target comes from the calibration
           if (d.path === 'test.lambda') return !dyno.ecu.enabled;
@@ -178,6 +181,12 @@ function Setup() {
             ecu={dyno.ecu.enabled}
             onChange={(v) => upd('test.program', v)}
           />
+        )}
+        {T.mode === 'road' && (
+          <>
+            {chassis && <div className="rounded border border-rose-700 bg-rose-950/30 px-2 py-1 text-rose-200">Die Streckenfahrt läuft auf dem Motorprüfstand – oben „Motorprüfstand“ wählen.</div>}
+            <RoadEditor />
+          </>
         )}
         {T.mode === 'mapgrid' && (
           <>
@@ -344,7 +353,7 @@ function Instruments() {
   const { dynoLast: s, dyno, cfg } = useStore();
   const v = (k: DynoChannel) => (s ? s[k] : NaN);
   const chassis = dyno.type === 'chassis';
-  const nMax = Math.max(Math.ceil((Math.max(dyno.test.endRpm, 6000) + 1000) / 1000) * 1000, 7000);
+  const nMax = Math.max(Math.ceil((Math.max(dyno.test.mode === 'road' || dyno.test.mode === 'program' ? engineRedline(cfg) : dyno.test.endRpm, 6000) + 1000) / 1000) * 1000, 7000);
   const tMax = Math.ceil((cfg.layout.cylinders.length * 50) / 50) * 50 + 50;
   const pMax = Math.ceil((cfg.layout.cylinders.length * 30) / 50) * 50 + 50;
   const torque = chassis ? v('traction') : v('torqueMeas');
@@ -353,6 +362,7 @@ function Instruments() {
   const turboMax = cfg.boost.turbo.maxSpeed;
   return (
     <div className="space-y-2">
+      {dyno.test.mode === 'road' && <RoadLive />}
       <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
         <Gauge label="Drehzahl" unit="1/min" value={v('rpm')} min={0} max={nMax} red={dyno.test.endRpm} step={1000} scaleDiv={1000} />
         {chassis ? (
@@ -436,6 +446,7 @@ function Instruments() {
           <OperatorPanel pedalHeight={170} />
         </div>
       )}
+      <PlayPanel />
     </div>
   );
 }
@@ -448,8 +459,15 @@ function LiveCharts() {
     const idx: number[] = [];
     for (let k = 0; k < L.t.length; k++) if (L.phase[k] === 1 || L.phase[k] === 2) idx.push(k);
     const pick = (a: number[]) => idx.map((k) => a[k]);
+    const road = dyno.test.mode === 'road';
     return {
-      curve: idx.length > 1 ? [pick(L.rpm), pick(chassis ? L.traction : L.torqueMeas), pick(L.torqueTrue), pick(L.powerMeas), pick(L.powerTrue)] : null,
+      road: road
+        ? {
+            time: [L.t.slice(), L.roadSpeed.slice(), L.rpmTrue.slice(), L.gear.slice(), L.pedal.slice(), L.roadBrake.slice(), L.roadGrade.slice()],
+            km: [L.roadKm.slice(), L.pistonTemp.slice(), L.valveTemp.slice(), L.egt.slice(), L.oil.slice(), L.coolant.slice(), L.roadSpeed.slice()],
+          }
+        : null,
+      curve: !road && idx.length > 1 ? [pick(L.rpm), pick(chassis ? L.traction : L.torqueMeas), pick(L.torqueTrue), pick(L.powerMeas), pick(L.powerTrue)] : null,
       time: [L.t.slice(), L.rpm.slice(), L.rpmSet.slice(), L.brake.slice(), L.throttle.slice()],
       endurance: dyno.test.mode === 'program' ? [L.progTime.slice(), L.pistonTemp.slice(), L.valveTemp.slice(), L.egt.slice(), L.oil.slice(), L.coolant.slice(), L.rpm.slice(), L.pedal.slice()] : null,
     };
@@ -458,6 +476,52 @@ function LiveCharts() {
   if (!data) return <div className="rounded border border-slate-700 bg-slate-800/40 p-4 text-sm text-slate-400">Noch keine Messung. Prüfmodus wählen und <b>Messung starten</b>.</div>;
   return (
     <div className="grid grid-cols-1 gap-2 2xl:grid-cols-2">
+      {data.road && (
+        <>
+          <div className="panel 2xl:col-span-2" data-testid="road-chart">
+            <Chart
+              title="Streckenfahrt: Geschwindigkeit, Drehzahl, Gang, Gas, Bremse, Steigung"
+              xLabel="s"
+              data={data.road.time}
+              series={[
+                { label: 'v [km/h]', color: '#38bdf8', scale: 'v' },
+                { label: 'n [1/min]', color: '#f59e0b', scale: 'n', width: 1 },
+                { label: 'Gang', color: '#e2e8f0', scale: 'g', width: 1 },
+                { label: 'Gas [%]', color: '#22c55e', scale: 'pct', width: 1 },
+                { label: 'Bremse [%]', color: '#ef4444', scale: 'pct', width: 1 },
+                { label: 'Steigung [%]', color: '#a855f7', scale: 'g', width: 1, dash: [4, 3] },
+              ]}
+              axes={[
+                { scale: 'v', label: 'km/h' },
+                { scale: 'n', label: '1/min' },
+                { scale: 'g', label: 'Gang / %', side: 1 },
+                { scale: 'pct', label: '%', range: [0, 105], side: 1 },
+              ]}
+              height={260}
+            />
+          </div>
+          <div className="panel 2xl:col-span-2">
+            <Chart
+              title="Streckenfahrt: Bauteil- und Medientemperaturen über der Laufleistung"
+              xLabel="km"
+              data={data.road.km}
+              series={[
+                { label: 'Kolben [°C]', color: '#f97316', scale: 'T' },
+                { label: 'Auslassventil [°C]', color: '#ef4444', scale: 'T' },
+                { label: 'Abgas Krümmer [°C]', color: '#a855f7', scale: 'T', width: 1 },
+                { label: 'Öl [°C]', color: '#eab308', scale: 'T' },
+                { label: 'Kühlmittel [°C]', color: '#38bdf8', scale: 'T' },
+                { label: 'v [km/h]', color: '#94a3b8', scale: 'v', width: 1, dash: [4, 3] },
+              ]}
+              axes={[
+                { scale: 'T', label: '°C' },
+                { scale: 'v', label: 'km/h', side: 1 },
+              ]}
+              height={240}
+            />
+          </div>
+        </>
+      )}
       {data.endurance && (
         <div className="panel 2xl:col-span-2" data-testid="endurance-chart">
           <Chart
@@ -1011,7 +1075,8 @@ export function DynoView() {
                 Kurve als CSV
               </button>
             </div>
-            {dynoResult.mode !== 'mapgrid' && <ResultTable r={dynoResult} />}
+            {dynoResult.road && <RoadResult r={dynoResult.road} />}
+            {dynoResult.mode !== 'mapgrid' && dynoResult.mode !== 'road' && <ResultTable r={dynoResult} />}
             <GridTable r={dynoResult} />
           </div>
         )}

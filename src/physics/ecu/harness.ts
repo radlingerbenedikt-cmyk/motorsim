@@ -51,6 +51,11 @@ export class EcuHarness {
   throttle = 0;
   vva: VvaState = { intakeAdvance: 0, exhaustRetard: 0, liftFraction: 1 };
   last: { out: EcuOutput; sensors: EcuSensors; control: EngineControl } | null = null;
+  /**
+   * "Spielwiese" trims on the ECU outputs (dyno, optional): fuel factor on the injected
+   * mass, spark offset [°], boost target offset [kPa]
+   */
+  trim = { fuel: 1, spark: 0, boostKpa: 0 };
 
   /** plant-side faults (training mode) */
   readonly faults: FaultSet;
@@ -118,7 +123,9 @@ export class EcuHarness {
    */
   apply(sim: EngineSim, r: EngineResult | null, inp: HarnessInputs, initFilm = false): { throttle: number; vva: VvaState } {
     const s = this.sensors(r, inp);
+    this.ecu.boostTrim = this.trim.boostKpa;
     const out = this.ecu.update(s, inp.dt);
+    if (this.trim.spark) out.spark = out.spark.map((x) => x + this.trim.spark);
     // electronic throttle
     this.throttle += (out.throttle - this.throttle) * (1 - Math.exp(-inp.dt / THROTTLE_TAU));
     this.throttle = Math.min(Math.max(this.throttle, 0), 1);
@@ -136,7 +143,7 @@ export class EcuHarness {
     const injAngle: number[] = [];
     out.pw.forEach((pw, i) => {
       const m = injectedMass(hw, pw, period, inp.vbat, pMan, inp.pAmb, sim.fuel.density);
-      fuel.push(pw > 0 ? m.mass * fuelFactor(this.faults, i) : 0);
+      fuel.push(pw > 0 ? m.mass * fuelFactor(this.faults, i) * this.trim.fuel : 0);
       // pulse length in working-cycle degrees (shaft degrees / k, geometry.ts)
       injAngle.push(Math.max((m.pulse * 6 * inp.rpm) / sim.geo.k, 1));
     });

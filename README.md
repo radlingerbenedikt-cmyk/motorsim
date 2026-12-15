@@ -289,6 +289,29 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     magerer, bis die Adaption oder der Abstimmer nachzieht). Die Schwungmasse geht in die Energiebilanz und
     den Drehzahlregler ein. Nur Zylinderzahl und Bauart (Viertakt/Zweitakt/Wankel) brauchen eine neue
     Messung; ein Hinweis sagt das.
+- **Streckenfahrt** (Prüfmodus, `src/physics/dyno/road.ts`): ein virtuelles Fahrzeug mit Fahrer fährt eine
+  Strecke ab; die Wirbelstrombremse lässt den simulierten Motor der Fahrzeugdrehzahl folgen
+  (Straßenlastsimulation nach dem Drehzahlfolge-Verfahren, nur Motorprüfstand).
+  - Fahrwiderstände: Luft ½ρ·c_w·A·v², Rollwiderstand f·m·g·cos α, Steigung m·g·sin α, Getriebeschlepp;
+    Antrieb c·i·M/r mit Getriebewirkungsgrad und reduzierter Masse (Räder, Antriebsstrang, Motor im
+    jeweiligen Gang); Zugkraftgrenze μ·m·g·Achslastanteil.
+  - Fahrer: Gaspedal bis zum eingestellten Maximum („durchballern“), rechtzeitig Bremsen vor Kurven und
+    Tempolimits (v² − v_lim² = 2·a·s), Limit halten mit PI-Regler, Hochschalten an der Schaltdrehzahl,
+    Runterschalten beim Bremsen mit Zwischengas, Anfahren aus dem Stand mit schleifender Kupplung.
+  - Strecken: Rundkurs (4,9 km, Haarnadel, Steilstück, Gefälle), Passstraße (10 km mit 8 %), Autobahn
+    Vollgas (Gang für Gang bis V_max, dann Dauervollgas), Landstraße, Beschleunigung. Abschnitte (Länge,
+    Steigung, V_max) sind frei editierbar; das Höhenprofil zeigt die Position live.
+  - Fahrzeuge: Kompaktwagen, Sportcoupé, Reiselimousine, Formelwagen (geschätzte Werte, ohne Abtrieb).
+  - Mit **Zeitraffer** altern Temperaturen und Bauteile k-mal schneller; der Kilometerzähler zählt die
+    Belastungs-Kilometer. So zeigt „Autobahn Vollgas“ mit Schadensmodell, wie viele Kilometer Volllast der
+    Motor hält – der Lauf endet beim Motorschaden.
+  - Ergebnis: Rundenzeiten, Laufleistung, V_max und Schnitt, 0–100/0–200 km/h, Viertelmeile, Verbrauch in
+    l/100 km, Volllastanteil, Schaltvorgänge.
+- **Spielwiese: Sprit · Dampf · Zündung** (zuschaltbar unter den Instrumenten): drei Regler für mehr/weniger
+  Kraftstoff (±30 %), Ladedruck (−1 … +1,5 bar) und Zündung (±15°), live auch während der Messung. Ohne ECU
+  wirken sie auf λ, die Zündkennlinie und den Ladedruckregler des Prüfstands (ohne Prüfstands-Soll vom
+  Federdruck des Wastegates aus), mit ECU auf Einspritzmenge, Zündwinkel und das Ladedruck-Soll der ECU.
+  Klopfregelung, Überladedruck-Abschaltung und Schadensmodell bleiben aktiv.
 - **Dashboard** (Reiter): frei zusammenstellbares 12-Spalten-Raster für große und breite Bildschirme
   (Vollbild-Taste). Auf dem Handy werden die Widgets zweispaltig gestapelt.
   - Widgets: Rundinstrument und Digitalanzeige je Messkanal, Zeitverlauf (bis 5 Kanäle, Zeitfenster
@@ -342,6 +365,9 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
   3-Fache der Echtzeit, ein V8 etwa das 7-Fache (Sim-Faktor wird angezeigt). Ein Prüfstandslauf von 10 s
   Simulationszeit dauert also etwa 30 s. Eine Portierung des Gasnetz-Kerns nach Rust/WASM ist für die
   Desktop-Version (Tauri) vorgesehen.
+- Streckenfahrt: Längsdynamik ohne Abtrieb, Kurven nur als Geschwindigkeitslimit (keine Querdynamik), kein
+  Kupplungsverschleiß; die Mechanik läuft in Echtzeit mit dem Sim-Faktor des Motors – eine Runde Rundkurs dauert
+  deshalb einige Minuten Rechenzeit, der Zeitraffer beschleunigt nur Temperaturen und Verschleiß.
 - Prüfstand: Innerhalb eines Arbeitsspiels ist die Drehzahl konstant (Drehschwingungen und Zwei-Massen-Schwungrad
   werden nicht in die Wellendynamik zurückgeführt). Die Bremse ist ein Modell erster Ordnung; Wirbelstrom-Wärme
   und Kühlwasser der Bremse werden nicht gerechnet.

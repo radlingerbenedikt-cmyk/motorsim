@@ -79,6 +79,8 @@ function watchLiveChanges(): () => void {
         changed = true;
       }
     }
+    // "Spielwiese" trims: straight to the running test
+    if (st.dyno.play !== prev.dyno.play && st.dyno.play) controlDyno({ play: st.dyno.play });
     if (changed) {
       if (pending.rebuild) st.set({ liveNote: 'Motor wird im Lauf umgebaut …' });
       if (timer) clearTimeout(timer);
