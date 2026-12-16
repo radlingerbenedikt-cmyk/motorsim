@@ -834,6 +834,13 @@ export class EngineSim {
    * steady-state inventory for the commanded fuel (warm start from a running engine):
    * m_f = X·m_inj / (1 − e^(−T_cycle/τ)).
    */
+  /** per-cylinder spark offset on the operating-point spark without ECU control [°KW] (test-bench knock control) */
+  private sparkTrim: number[] | null = null;
+
+  setSparkTrim(t: number[] | null) {
+    this.sparkTrim = t ? [...t] : null;
+  }
+
   setControl(c: EngineControl | null, initFilm = false) {
     this.control = c;
     if (c && initFilm) {
@@ -1087,7 +1094,7 @@ export class EngineSim {
     const ctl = this.control;
     this.cyls.forEach((c, i) => {
       c.rpm = op.rpm;
-      c.sparkAdvance = (ctl ? ctl.spark[i] : op.sparkAdvance) / this.geo.k;
+      c.sparkAdvance = (ctl ? ctl.spark[i] : op.sparkAdvance + (this.sparkTrim ? this.sparkTrim[i] ?? 0 : 0)) / this.geo.k;
       c.sparkEnabled = ctl ? ctl.ignite[i] : true;
     });
     const misf0 = this.cyls.reduce((a, c) => a + c.misfires, 0);

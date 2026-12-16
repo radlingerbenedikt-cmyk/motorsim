@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useStore, type PowerUnit, type TorqueUnit } from '../../state/store';
-import { DYNO_CHANNELS, MODE_NAMES, type DynoChannel, type DynoMode, type DynoRunResult } from '../../physics/dyno/dynoSim';
+import { DEFAULT_BENCH_KNOCK, DYNO_CHANNELS, MODE_NAMES, type DynoChannel, type DynoMode, type DynoRunResult } from '../../physics/dyno/dynoSim';
 import { STANDARD_NAMES, type CorrectionStandard } from '../../physics/dyno/correction';
 import { totalRatio } from '../../physics/dyno/vehicle';
 import { engineRedline } from '../../physics/engine/config';
 import { adoptRunTuned } from '../ecuActions';
 import { deleteRun, loadRuns, mbtSparkTable, resetDamage, saveRun, startDyno, stopDyno } from '../dynoActions';
 import { COMPONENT_NAMES, type DamageState } from '../../physics/engine/damage';
-import { loggerToCsv, peaks, pointsToCsv, POWER_UNITS, resample, runCorrection, TORQUE_UNITS } from '../dynoUtils';
+import { loggerToCsv, maxValues, peaks, pointsToCsv, POWER_UNITS, resample, runCorrection, TORQUE_UNITS } from '../dynoUtils';
 import { download } from '../exportUtils';
 import { Chart } from '../components/Chart';
 import { Gauge } from '../components/Gauge';
@@ -21,6 +21,7 @@ import { openSecondScreen } from '../screenSync';
 import { ProgramEditor } from '../components/ProgramEditor';
 import { RoadEditor, RoadLive, RoadResult } from '../components/RoadPanel';
 import { PlayPanel } from '../components/PlayPanel';
+import { ReportDialog } from '../components/ReportDialog';
 import { PROGRAM_PRESETS, type ProgramInput } from '../../physics/dyno/dynoSim';
 import { setPath, U, type ParamDef, type Unit } from '../params';
 
@@ -300,6 +301,23 @@ function Setup() {
           field(
             p('test.boostTarget', 'Ladedruck-Soll (abs.)', lin('kPa', 1), 0, 350, 5, 'Prüfstands-Ladedruckregler (ohne ECU): stellt Wastegate/VTG so, dass dieser Saugrohrdruck erreicht wird. 0 = Wastegate nur über die Feder (Grundladedruck).'),
           )}
+        {!dyno.ecu.enabled && (
+          <>
+            <label className="flex items-center gap-2 py-0.5 text-xs text-slate-300">
+              <input type="checkbox" checked={!!dyno.benchKnock?.enabled} onChange={(e) => upd('benchKnock', { ...(dyno.benchKnock ?? DEFAULT_BENCH_KNOCK), enabled: e.target.checked })} data-testid="bench-knock" />
+              Klopfregelung des Prüfstands (Zündwinkelrücknahme)
+              <Tip text="Ohne ECU: Die Indizierung des Prüfstands misst je Zylinder die Klopfintensität MAPO. Über der Schwelle wird die Zündung dieses Zylinders je klopfendem Arbeitsspiel um einen Schritt zurückgenommen (bis zur max. Rücknahme), ohne Klopfen langsam wieder vorgestellt. Mit ECU regelt deren eigene Klopfregelung." />
+            </label>
+            {dyno.benchKnock?.enabled && (
+              <>
+                {field(p('benchKnock.threshold', 'Klopfschwelle MAPO', lin('bar', 1), 0.05, 5, 0.05, 'Klopfintensität (Maximalamplitude des hochpassgefilterten Zylinderdrucks), ab der zurückgenommen wird.'))}
+                {field(p('benchKnock.retardStep', 'Rücknahme je Klopfereignis', lin('°KW', 1), 0.1, 5, 0.1, 'Spätverstellung des klopfenden Zylinders je klopfendem Arbeitsspiel.'))}
+                {field(p('benchKnock.maxRetard', 'max. Rücknahme', lin('°KW', 1), 1, 30, 0.5, 'Grenze der Spätverstellung.'))}
+                {field(p('benchKnock.recoveryRate', 'Rückregelung', lin('°KW/s', 1), 0.1, 10, 0.1, 'Wie schnell die Zündung ohne Klopfen wieder in Richtung Kennlinie vorgestellt wird.'))}
+              </>
+            )}
+          </>
+        )}
         <label className="flex items-center gap-2 py-0.5 text-xs text-slate-300">
           <input type="checkbox" checked={dyno.damage} onChange={(e) => upd('damage', e.target.checked)} />
           Schadensmodell aktiv
@@ -393,7 +411,7 @@ function Instruments() {
           <Gauge label="Klopfen MAPO" unit="bar" value={v('mapo')} min={0} max={10} red={2} step={2} digits={2} />
         </div>
       )}
-      {dyno.ecu.enabled && <KnockBars s={s} n={cfg.layout.cylinders.length} />}
+      {(dyno.ecu.enabled || dyno.benchKnock?.enabled) && <KnockBars s={s} n={cfg.layout.cylinders.length} ecu={dyno.ecu.enabled} />}
       <div className="grid grid-cols-3 gap-1 text-xs sm:grid-cols-6">
         {(
           [
@@ -590,13 +608,13 @@ function LiveCharts() {
 }
 
 /** knock retard per cylinder (bars) and sensor signal */
-function KnockBars({ s, n }: { s: Record<DynoChannel, number> | null; n: number }) {
+function KnockBars({ s, n, ecu }: { s: Record<DynoChannel, number> | null; n: number; ecu: boolean }) {
   const keys = ['kr1', 'kr2', 'kr3', 'kr4', 'kr5', 'kr6', 'kr7', 'kr8'] as const;
   const max = 12;
   return (
     <div className="rounded border border-slate-700 bg-slate-800/60 p-1.5 text-xs">
       <div className="mb-1 text-[10px] uppercase text-slate-400">
-        Klopfrücknahme je Zylinder [°KW]
+        Klopfrücknahme je Zylinder [°KW]{ecu ? ' (ECU)' : ' (Prüfstand)'}
         <Tip text="Die Klopfregelung nimmt bei Überschreiten der Erkennungsschwelle die Zündung des betroffenen Zylinders um einen Schritt zurück und regelt sie danach langsam wieder vor." />
       </div>
       <div className="flex gap-1">
@@ -700,6 +718,39 @@ function FailureList({ d }: { d: DamageState }) {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** maximum values of the run with the engine speed at which they occurred */
+function MaxTable({ r }: { r: DynoRunResult }) {
+  const rows = useMemo(() => maxValues(r), [r]);
+  if (!rows.length) return null;
+  return (
+    <div className="overflow-x-auto" data-testid="max-table">
+      <div className="mb-1 text-xs font-semibold text-amber-300">Maximalwerte und Drehzahl</div>
+      <table className="w-full text-xs [&_td]:whitespace-nowrap">
+        <thead className="text-[10px] text-slate-400">
+          <tr>
+            <th className="text-left font-normal">Größe</th>
+            <th className="text-right font-normal">Wert</th>
+            <th className="text-right font-normal">bei Drehzahl</th>
+            <th className="text-right font-normal">bei t</th>
+          </tr>
+        </thead>
+        <tbody className="font-mono">
+          {rows.map((x) => (
+            <tr key={x.key} className="border-t border-slate-800">
+              <td className="font-sans text-slate-300">{x.label}</td>
+              <td className="text-right text-amber-200">
+                {x.value.toFixed(x.digits)} <span className="text-[10px] text-slate-400">{x.unit}</span>
+              </td>
+              <td className="text-right">{Number.isFinite(x.rpm) ? `${x.rpm.toFixed(0)} 1/min` : '–'}</td>
+              <td className="text-right text-slate-400">{x.t.toFixed(1)} s</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -1021,6 +1072,7 @@ function Logger() {
 export function DynoView() {
   const { dynoRunning, dynoStatus, dynoResult, busy, standard, dyno } = useStore();
   const [name, setName] = useState('');
+  const [report, setReport] = useState(false);
   useEffect(() => {
     loadRuns();
   }, []);
@@ -1074,10 +1126,15 @@ export function DynoView() {
               <button className="btn" onClick={() => download('leistungskurve.csv', pointsToCsv(dynoResult, standard), 'text/csv')}>
                 Kurve als CSV
               </button>
+              <button className="btn" onClick={() => setReport(true)} data-testid="report-open" title="Prüfbericht mit Vorlagen und wählbaren Abschnitten als PDF">
+                📄 Prüfbericht (PDF)
+              </button>
             </div>
+            {report && <ReportDialog onClose={() => setReport(false)} />}
             {dynoResult.road && <RoadResult r={dynoResult.road} />}
             {dynoResult.mode !== 'mapgrid' && dynoResult.mode !== 'road' && <ResultTable r={dynoResult} />}
             <GridTable r={dynoResult} />
+            <MaxTable r={dynoResult} />
           </div>
         )}
         {dyno.damage && <PostMortem />}

@@ -103,6 +103,28 @@ export interface PlayTrim {
 
 export const NO_PLAY: PlayTrim = { enabled: false, fuel: 0, boost: 0, spark: 0 };
 
+/**
+ * Test-bench knock control (without ECU): cylinder-selective spark retard from the
+ * indicated knock intensity MAPO (maximum amplitude of the band-pass filtered cylinder
+ * pressure, as the indicating system of the test bench measures it; AVL / Kistler
+ * knock detection). Above the threshold the cylinder is retarded by one step per
+ * knocking cycle, without knock the spark advances again at the recovery rate
+ * (Bosch "Ottomotor-Management", Klopfregelung).
+ */
+export interface BenchKnockControl {
+  enabled: boolean;
+  /** knock threshold MAPO [bar] */
+  threshold: number;
+  /** retard per knocking cycle [°KW] */
+  retardStep: number;
+  /** maximum retard [°KW] */
+  maxRetard: number;
+  /** recovery rate [°KW/s] */
+  recoveryRate: number;
+}
+
+export const DEFAULT_BENCH_KNOCK: BenchKnockControl = { enabled: true, threshold: 0.3, retardStep: 1.5, maxRetard: 12, recoveryRate: 1 };
+
 /** physical starter motor (see header) */
 export const STARTER = { T0: 120, n0: 450, nOff: 650 };
 
@@ -245,6 +267,8 @@ export interface DynoConfig {
   faults?: FaultSet | null;
   /** "Spielwiese": fuel / boost / spark trims (optional, live) */
   play?: PlayTrim;
+  /** test-bench knock control without ECU (the ECU has its own) */
+  benchKnock?: BenchKnockControl;
 }
 
 export function defaultDynoConfig(): DynoConfig {
@@ -291,6 +315,7 @@ export function defaultDynoConfig(): DynoConfig {
     ccv: false,
     ccvSeed: 1,
     play: { ...NO_PLAY },
+    benchKnock: { ...DEFAULT_BENCH_KNOCK },
   };
 }
 
@@ -609,6 +634,8 @@ export class DynoSim {
    * the integral window of the bench boost controller would otherwise stall it)
    */
   private playBoost = 0;
+  /** test-bench knock control: retard per cylinder [°KW] (≥ 0) */
+  private benchKr: number[] = [];
 
   /**
    * @param damage damage state of the engine from earlier runs (the engine keeps its
@@ -752,6 +779,30 @@ export class DynoSim {
     // boost the engine had before the knob was turned (else from the spring pressure)
     const ref = base ?? (Number.isFinite(this.boostRef) ? this.boostRef : b.turbo.wastegate.springPressure);
     return Math.max(ref + this.playBoost * 1e5, 0);
+  }
+
+  /** test-bench knock control (without ECU): retard of the next cycle from this cycle's MAPO */
+  private benchKnockStep(r: EngineResult, dt: number) {
+    const k = this.dyno.benchKnock;
+    if (this.harness || !k || !k.enabled) {
+      if (this.benchKr.length) {
+        this.benchKr = [];
+        this.sim.setSparkTrim(null);
+      }
+      return;
+    }
+    const n = r.cylinders.length;
+    if (this.benchKr.length !== n) this.benchKr = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      const knock = r.cylinders[i].mapo / 1e5 > k.threshold;
+      this.benchKr[i] = knock ? Math.min(this.benchKr[i] + k.retardStep, k.maxRetard) : Math.max(this.benchKr[i] - k.recoveryRate * dt, 0);
+    }
+    this.sim.setSparkTrim(this.benchKr.map((x) => -x));
+  }
+
+  /** mean bench knock retard [°KW] */
+  private get benchKrMean(): number {
+    return this.benchKr.length ? this.benchKr.reduce((a, b) => a + b, 0) / this.benchKr.length : 0;
   }
 
   /** "Spielwiese" trims (live): bench set points or ECU outputs */
@@ -949,6 +1000,7 @@ export class DynoSim {
     // swap
     const ke = this.kineticEnergy();
     this.sim = sim;
+    if (this.benchKr.length) sim.setSparkTrim(this.benchKr.map((x) => -x));
     this.cfg = c;
     this.damage = damage;
     this.last = r;
@@ -1332,6 +1384,7 @@ export class DynoSim {
     this.sim.setOperatingPoint(this.engineOp(rpmE));
     const r = this.sim.runCycle(false);
     this.last = r;
+    this.benchKnockStep(r, (60 * this.rpc) / Math.max(rpmE, 50));
     // damage: component loads of this cycle; leaks/seized rotors act from the next cycle on
     const dm = this.damage;
     if (dm && !this.starterOn) {
@@ -1511,7 +1564,7 @@ export class DynoSim {
     const oilF = { T: th.To, Tc: th.Tc, q: th.qOil, UA: this.thermal.p.oilCoolerUA, C: this.thermal.p.oilCapacity };
     const fc = !r ? null : this.damage ? this.damage.forecast(oilF) : forecastLimits({ ...oilF, Tcrit: lim.oil.maxTemp ?? 423.15 }, null, null);
     const cap = (x: number) => (Number.isFinite(x) ? x : 3600);
-    const kr = (i: number) => (inf && i < inf.knockRetard.length ? -inf.knockRetard[i] : NaN);
+    const kr = (i: number) => (inf ? (i < inf.knockRetard.length ? -inf.knockRetard[i] : NaN) : i < this.benchKr.length ? this.benchKr[i] : NaN);
     const nC = this.sim.nCyl;
     const s: DynoSample = {
       t: this.t,
@@ -1523,7 +1576,7 @@ export class DynoSim {
       alpha: (m.alpha * f) / W,
       throttle: this.phase === 'coast' ? 0 : (h ? h.throttle : this.throttle) * 100,
       // effective spark: mean over the cylinders after the knock retard
-      spark: r ? (inf && h && h.last ? h.last.out.spark.reduce((x, y) => x + y, 0) / h.last.out.spark.length : this.sparkAt(rpmTrue) + this.play.spark) : NaN,
+      spark: r ? (inf && h && h.last ? h.last.out.spark.reduce((x, y) => x + y, 0) / h.last.out.spark.length : this.sparkAt(rpmTrue) + this.play.spark - this.benchKrMean) : NaN,
       lambda: r ? (h && h.last ? h.last.sensors.lambda : lamExh) : NaN,
       torqueLC: ch ? NaN : m.Tlc,
       torqueMeas: m.Tmeas,

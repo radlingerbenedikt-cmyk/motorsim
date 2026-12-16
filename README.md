@@ -322,6 +322,30 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
 - **Skins**: Nacht (Standard), Carbon/Rot, Racing Green, OEM Blau, Violett/Lime, Hoher Kontrast, Hell
   (Werkstatt). Auswahl oben rechts; sie wird gespeichert.
 
+### Auswertung: Klopfregelung des Prüfstands, Maximalwerte, Prüfbericht als PDF
+
+- **Klopfregelung des Prüfstands** (ohne ECU, Gruppe „Aufladung, Klopfen & Schäden“, standardmäßig an):
+  Der Prüfstand wertet die Klopfintensität (MAPO aus der Zylinderdruck-Indizierung) je Zylinder aus.
+  Über der Schwelle (Standard 0,3 bar) nimmt er die Zündung um einen Schritt zurück (Standard 1,5°, maximal
+  12°) und gibt sie danach langsam wieder frei (1°/s). Die Rücknahme wirkt auf die Zündkennlinie und die
+  Spielwiese. Sie erscheint in den Kanälen kr1…kr8, im Klopfbalken „(Prüfstand)“ und im aufgezeichneten
+  Zündwinkel. Mit ECU regelt die ECU.
+- **Maximalwerte mit Drehzahl** (Ergebnis): Die Tabelle zeigt die Höchstwerte von Leistung, Drehmoment,
+  Abgas-, Kolben-, Ventil-, Kühlmittel-, Öl- und Ladelufttemperatur, Ladedruck, Laderdrehzahl,
+  Spitzendruck, Klopfintensität und Klopfrücknahme sowie fettestes/magerstes λ und den niedrigsten
+  Öldruck. Zu jedem Wert stehen die Drehzahl und die Zeit, bei der er auftrat.
+- **Prüfbericht als PDF** (Knopf „📄 Prüfbericht (PDF)“ im Ergebnis):
+  - Vorlagen: Leistungsdiagramm (kompakt), Kundenbericht Vorher/Nachher, Thermik & Bauteilschutz,
+    Abstimmprotokoll, Dauerlauf/Streckenfahrt, vollständiger Prüfbericht.
+  - Abschnitte einzeln an- und abwählbar: Kennwerte, Motordaten, Leistungsdiagramm (mit den im
+    Vergleich gewählten Läufen), Messwerttabelle, Maximalwerte mit Drehzahl, Temperaturen, Gemisch/Zündung/
+    Ladedruck, Klopfen je Zylinder, Streckenfahrt, Kennfeldraster, Motorzustand, Prüfstand & Abstimmung,
+    Hinweise, Bemerkungen, Unterschriften.
+  - Kopfdaten: Titel, Datum, Prüfstand/Firma und Prüfer (werden gemerkt), Kunde, Fahrzeug, Bemerkungen.
+  - Diagramme werden als Vektorgrafik gezeichnet (A4, druckfertig), Tabellen brechen über Seiten um.
+    Die Vorschau erscheint im Dialog; „PDF herunterladen“ speichert die Datei. Korrekturnorm und Einheiten
+    folgen der Auswahl im Prüfstand. jsPDF wird erst beim ersten Bericht geladen.
+
 ### Lernen: Berater, Wissen und Tuning-Kurs
 
 - **Berater „Stellschrauben“** (`src/physics/tuning/advisor.ts`): wertet live (Prüfstand, ECU-Ansicht, Dashboard-Kachel) bzw. nach dem Lauf die Messkanäle aus. Regeln für Klopfen, Kolben, Abgas vor Turbine/Auslassventil, mageres Gemisch, Lambda-Abweichung, Tastverhältnis, Ladedruck zu niedrig/hoch, Laderdrehzahl, Pumpgrenze, Ladeluft, Öl, Öldruck und Kühlmittel. Jede Meldung sagt, was gemessen wurde, warum es passiert, und nennt die Stellschrauben mit Richtung und Betrag („In der Zelle 4000 1/min / 180 kPa 2 ° zurücknehmen“). Die Knöpfe springen direkt ins passende Kennfeld bzw. in den Motor-Builder.

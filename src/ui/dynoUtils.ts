@@ -90,3 +90,71 @@ export function pointsToCsv(r: DynoRunResult, std: CorrectionStandard): string {
     ),
   ].join('\n');
 }
+
+export interface MaxRow {
+  key: string;
+  label: string;
+  unit: string;
+  /** max or min value */
+  kind: 'max' | 'min';
+  value: number;
+  /** engine speed and time at which it occurred */
+  rpm: number;
+  t: number;
+  digits: number;
+}
+
+const MAX_CHANNELS: { key: DynoChannel | 'kr'; label: string; unit: string; kind: 'max' | 'min'; digits: number }[] = [
+  { key: 'powerMeas', label: 'Leistung gemessen (unkorr.)', unit: 'kW', kind: 'max', digits: 1 },
+  { key: 'powerTrue', label: 'Motorleistung Simulation', unit: 'kW', kind: 'max', digits: 1 },
+  { key: 'torqueMeas', label: 'Drehmoment gemessen (unkorr.)', unit: 'Nm', kind: 'max', digits: 1 },
+  { key: 'torqueTrue', label: 'Motormoment Simulation', unit: 'Nm', kind: 'max', digits: 1 },
+  { key: 'wheelPower', label: 'Radleistung', unit: 'kW', kind: 'max', digits: 1 },
+  { key: 'rpmTrue', label: 'Drehzahl', unit: '1/min', kind: 'max', digits: 0 },
+  { key: 'egt', label: 'Abgastemperatur Krümmer', unit: '°C', kind: 'max', digits: 0 },
+  { key: 'egtValve', label: 'Abgastemperatur Auslassventil', unit: '°C', kind: 'max', digits: 0 },
+  { key: 'tTurbineIn', label: 'Temperatur vor Turbine', unit: '°C', kind: 'max', digits: 0 },
+  { key: 'pistonTemp', label: 'Kolbentemperatur', unit: '°C', kind: 'max', digits: 0 },
+  { key: 'valveTemp', label: 'Auslassventil-Temperatur', unit: '°C', kind: 'max', digits: 0 },
+  { key: 'coolant', label: 'Kühlmitteltemperatur', unit: '°C', kind: 'max', digits: 1 },
+  { key: 'oil', label: 'Öltemperatur', unit: '°C', kind: 'max', digits: 1 },
+  { key: 'iatPost', label: 'Ladelufttemperatur nach LLK', unit: '°C', kind: 'max', digits: 0 },
+  { key: 'boost', label: 'Ladedruck (rel.)', unit: 'bar', kind: 'max', digits: 2 },
+  { key: 'turboRpm', label: 'Turbodrehzahl', unit: '1/min', kind: 'max', digits: 0 },
+  { key: 'pMax', label: 'Zylinderspitzendruck', unit: 'bar', kind: 'max', digits: 1 },
+  { key: 'mapo', label: 'Klopfintensität MAPO', unit: 'bar', kind: 'max', digits: 2 },
+  { key: 'kr', label: 'Klopfrücknahme (größter Zylinder)', unit: '°KW', kind: 'max', digits: 1 },
+  { key: 'lambda', label: 'Lambda min.', unit: '-', kind: 'min', digits: 3 },
+  { key: 'lambda', label: 'Lambda max.', unit: '-', kind: 'max', digits: 3 },
+  { key: 'oilPressure', label: 'Öldruck min.', unit: 'bar', kind: 'min', digits: 2 },
+  { key: 'roadSpeed', label: 'Fahrzeuggeschwindigkeit', unit: 'km/h', kind: 'max', digits: 1 },
+];
+
+const KR = ['kr1', 'kr2', 'kr3', 'kr4', 'kr5', 'kr6', 'kr7', 'kr8'] as const;
+
+/**
+ * Highest (or lowest) value of the important channels during the run (stabilisation and
+ * coast-down excluded) with the engine speed and time at which it occurred.
+ */
+export function maxValues(r: DynoRunResult): MaxRow[] {
+  const S = r.samples;
+  const idx: number[] = [];
+  for (let k = 0; k < S.t.length; k++) if (S.phase[k] === 1 || S.phase[k] === 2 || (S.phase[k] === 4 && Number.isFinite(S.rpmTrue[k]))) idx.push(k);
+  const out: MaxRow[] = [];
+  for (const c of MAX_CHANNELS) {
+    const val = (k: number) => (c.key === 'kr' ? KR.reduce((m, q) => (Number.isFinite(S[q][k]) ? Math.max(m, S[q][k]) : m), -Infinity) : S[c.key][k]);
+    let best = NaN;
+    let at = -1;
+    for (const k of idx) {
+      const v = val(k);
+      if (!Number.isFinite(v)) continue;
+      if (at < 0 || (c.kind === 'max' ? v > best : v < best)) {
+        best = v;
+        at = k;
+      }
+    }
+    if (at < 0) continue;
+    out.push({ key: `${c.key}-${c.kind}`, label: c.label, unit: c.unit, kind: c.kind, value: best, rpm: S.rpmTrue[at], t: S.t[at], digits: c.digits });
+  }
+  return out;
+}

@@ -214,6 +214,12 @@ describe('damage on the dyno', () => {
     d.test.lambda = 0.85;
     d.test.boostTarget = 220;
     d.spark = { rpm: [1000, 8000], advance: [28, 28] };
+    // the bench knock control protects the engine: with it, no knock failure
+    const guarded = runDynoTest(cfg, d, defaultOperatingPoint(), DEFAULT_SETTINGS, undefined, undefined, null);
+    expect(guarded.damage!.failures.length).toBe(0);
+    expect(Math.max(...guarded.samples.kr1.filter(Number.isFinite))).toBeGreaterThan(2);
+    // without knock control the engine knocks itself to pieces
+    d.benchKnock = { ...d.benchKnock!, enabled: false };
     const r = runDynoTest(cfg, d, defaultOperatingPoint(), DEFAULT_SETTINGS);
     expect(r.damage).not.toBeNull();
     const f = r.damage!.failures;
