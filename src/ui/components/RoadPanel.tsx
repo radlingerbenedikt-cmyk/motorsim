@@ -360,6 +360,14 @@ export function RoadResult({ r, wall }: { r: RoadSummary; wall?: number }) {
     ['Beschleunigung', `0–100 km/h ${f(r.t100, 2)} s · 0–200 km/h ${f(r.t200, 2)} s · Viertelmeile ${f(r.quarterMile, 2)} s bei ${f(r.quarterMileSpeed, 0)} km/h`],
     ['Verbrauch', `${f(r.fuelL100, 1)} l/100 km · Volllastanteil ${f(r.fullLoadShare * 100, 0)} % · ${r.shifts} Schaltvorgänge`],
   ];
+  if (r.vmaxRun)
+    rows.unshift([
+      'Höchstgeschwindigkeit',
+      <span key="vmax">
+        <b className="text-amber-300">{f(r.vmaxRun.v, 1)} km/h</b> im {r.vmaxRun.gear}. Gang bei {f(r.vmaxRun.rpm, 0)} 1/min ·{' '}
+        {r.vmaxRun.limit === 'rpm' ? 'begrenzt durch die Drehzahl (Getriebe zu kurz übersetzt)' : `begrenzt durch den Luftwiderstand (Gleichgewicht ≈ ${f(r.vmaxRun.vEq, 0)} km/h)`}
+      </span>,
+    ]);
   if (wall !== undefined && Number.isFinite(wall) && r.time > 0)
     rows.push(['Rechenzeit', `Fahrzeit ${mmss(r.time)} (simuliert) · Rechenzeit ${mmss(wall)} · ${f(wall / r.time, 1)}× Echtzeit`]);
   return (
@@ -374,6 +382,24 @@ export function RoadResult({ r, wall }: { r: RoadSummary; wall?: number }) {
           ))}
         </tbody>
       </table>
+      {(r.timeslip ?? []).some((x) => Number.isFinite(x.t)) && (
+        <div data-testid="road-timeslip">
+          <div className="text-[10px] uppercase text-slate-400">Zeitzettel</div>
+          <table className="font-mono">
+            <tbody>
+              {r.timeslip
+                .filter((x) => Number.isFinite(x.t))
+                .map((x) => (
+                  <tr key={x.label}>
+                    <td className="pr-3 text-slate-400">{x.label}</td>
+                    <td className="pr-3 text-right">{x.t.toFixed(3)} s</td>
+                    <td className="text-right">{x.v.toFixed(1)} km/h</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {r.lapTimes.length > 0 && (
         <div className="flex flex-wrap gap-1 font-mono">
           {r.lapTimes.map((t, k) => (

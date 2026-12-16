@@ -53,7 +53,7 @@ export function SweepView() {
       power: mk((p) => p.result.power / 1000),
       bsfc: mk((p) => p.result.bsfc),
       ve: mk((p) => p.result.volEff),
-      egt: mk((p) => p.result.Texh - 273.15),
+      egt: mk((p) => p.result.TexhProbe - 273.15),
       spark: mk((p) => p.spark),
       pmax: mk((p) => p.result.pMax / 1e5),
       burn: mk((p) => p.result.burn?.rapidAngle ?? NaN),
@@ -73,7 +73,7 @@ export function SweepView() {
     const rows = ['sweep;x;spark;torque_Nm;power_kW;bmep_bar;bsfc_g_kWh;volEff;EGT_C;pmax_bar;burn10_90_deg'];
     data.list.forEach((s, i) =>
       s.points.forEach((p) =>
-        rows.push([i + 1, p.x, p.spark, p.result.torque, p.result.power / 1000, p.result.bmep / 1e5, p.result.bsfc, p.result.volEff, p.result.Texh - 273.15, p.result.pMax / 1e5, p.result.burn?.rapidAngle ?? ''].join(';')),
+        rows.push([i + 1, p.x, p.spark, p.result.torque, p.result.power / 1000, p.result.bmep / 1e5, p.result.bsfc, p.result.volEff, p.result.TexhProbe - 273.15, p.result.pMax / 1e5, p.result.burn?.rapidAngle ?? ''].join(';')),
       ),
     );
     download(`sweep-${kind}.csv`, rows.join('\n'), 'text/csv');

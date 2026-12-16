@@ -90,6 +90,8 @@ interface BurnState {
   mUrem: number;
   /** end-gas auto-ignition (knock): onset angle, burned fraction at onset, duration */
   knock: { theta: number; x: number; dTheta: number } | null;
+  /** extra heat per kg of burning charge [J/kg]: decomposition of nitrous oxide (N2O → N2 + ½O2) */
+  qx: number;
 }
 
 export type BurnInfo =
@@ -115,6 +117,8 @@ export interface CylAcc {
   work: number;
   Wgross: number;
   qWall: number;
+  /** heat of N2O decomposition released in this cycle [J] (included in hrr) */
+  qN2O: number;
   hrr: number;
   /** net mass through the intake valve (into the cylinder) [kg] */
   mIv: number;
@@ -146,6 +150,7 @@ export function newCylAcc(): CylAcc {
     work: 0,
     Wgross: 0,
     qWall: 0,
+    qN2O: 0,
     hrr: 0,
     mIv: 0,
     airIv: 0,
@@ -167,6 +172,10 @@ export function newCylAcc(): CylAcc {
 }
 
 /** flammability limits of the fresh charge (see ignite) */
+/** blending octane numbers of methanol in gasoline (low concentrations) */
+const METHANOL_BRON = 129;
+const METHANOL_BMON = 102;
+
 export const PHI_LEAN_LIMIT = 0.5;
 export const PHI_RICH_LIMIT = 3;
 
@@ -229,6 +238,14 @@ export class Cylinder {
   private ON = 95;
   /** knock detection disabled (test modes without auto-ignition) */
   knockEnabled = true;
+  /**
+   * nitrous oxide: decomposition heat of the N2O that entered this cylinder [J]
+   * (the N2O itself enters the network as N2 + ½O2, its +1.86 MJ/kg formation enthalpy is
+   * released here with the flame, proportional to the burned mass)
+   */
+  n2oHeat = 0;
+  /** methanol mass share of the fuel (water–methanol injection): raises the octane index */
+  meohShare = 0;
   private readonly tmpC = newComposition();
 
   constructor(
@@ -330,6 +347,12 @@ export class Cylinder {
       this.knockI = 0;
       this.reached15 = false;
       this.ON = octaneIndex(this.fuel.spec.RON, this.fuel.spec.MON, this.T15);
+      if (this.meohShare > 0) {
+        // linear blending by mass share with methanol's blending octane numbers
+        // (RON ≈ 129, MON ≈ 102 at low concentrations; Anderson et al., SAE 2012-01-1274)
+        const s = Math.min(this.meohShare, 1);
+        this.ON += s * (octaneIndex(METHANOL_BRON, METHANOL_BMON, this.T15) - this.ON);
+      }
       this.acc.octaneIndex = this.ON;
     }
     this.prevIntakeOpen = intakeOpen;
@@ -355,7 +378,10 @@ export class Cylinder {
     if (this.sparkPending && theta >= thetaSpark - 1e-9 && theta < 180) {
       this.sparkPending = false;
       if (!open && this.mode === 'single' && this.sparkEnabled) this.ignite(theta);
-      else this.misfires++;
+      else {
+        this.misfires++;
+        this.n2oHeat = 0;
+      }
     }
   }
 
@@ -468,7 +494,7 @@ export class Cylinder {
       wiebe,
     };
     const x0 = wiebeX(wiebe, theta);
-    this.burn = { wiebe, yU, yP, xr, x: x0, mUrem: c.mass, knock: null };
+    this.burn = { wiebe, yU, yP, xr, x: x0, mUrem: c.mass, knock: null, qx: this.takeN2oHeat(c.mass) };
     this.tz = { m: c.mass, mU: c.mass * (1 - x0), mB: c.mass * x0, Tu: c.T, Tb: Tad, p: c.p, Vb: 0, thU, thP, yU, yP, x: x0, xr };
     if (x0 > 0) this.tz.Vb = (this.tz.mB * thP.R * Tad) / c.p;
     this.mode = 'twoZone';
@@ -530,11 +556,18 @@ export class Cylinder {
       soi: this.ciSoi,
     };
     const x0 = watsonX(watson, theta);
-    this.burn = { wiebe, watson, yU, yP, xr, x: x0, mUrem: c.mass, knock: null };
+    this.burn = { wiebe, watson, yU, yP, xr, x: x0, mUrem: c.mass, knock: null, qx: this.takeN2oHeat(c.mass) };
     this.tz = { m: c.mass, mU: c.mass * (1 - x0), mB: c.mass * x0, Tu: c.T, Tb: Tad, p: c.p, Vb: 0, thU, thP, yU, yP, x: x0, xr };
     if (x0 > 0) this.tz.Vb = (this.tz.mB * thP.R * Tad) / c.p;
     this.mode = 'twoZone';
     this.woschniPhase = 'combustion';
+  }
+
+  /** pending N2O decomposition heat per kg of charge; consumed by the ignition */
+  private takeN2oHeat(m: number): number {
+    const q = m > 0 ? this.n2oHeat / m : 0;
+    this.n2oHeat = 0;
+    return q;
   }
 
   /** merge both zones into a single zone (end of combustion or EVO) */
@@ -596,6 +629,7 @@ export class Cylinder {
     const RU = tz.thU.R;
     const RB = tz.thP.R;
     const EbOld = tz.mB > 0 ? tz.mB * intEnergy(tz.thP, tz.Tb) : 0;
+    const qx = this.burn ? this.burn.qx : 0;
     let TuNew = tz.Tu;
     let TbNew = tz.Tb;
     let VbNew = tz.Vb;
@@ -607,7 +641,7 @@ export class Cylinder {
       const Vb1 = V1 - Vu1;
       if (Vb1 <= 1e-14 * V1) return p1;
       const hU = enthalpy(tz.thU, 0.5 * (tz.Tu + Tu1));
-      const E = EbOld + dm * hU - 0.5 * (tz.p + p1) * (Vb1 - tz.Vb) - Qb;
+      const E = EbOld + dm * (hU + qx) - 0.5 * (tz.p + p1) * (Vb1 - tz.Vb) - Qb;
       if (mB1 <= 0) return 0;
       const Tb1 = temperatureFromU(tz.thP, E / mB1, TbNew);
       TuNew = Tu1;
@@ -637,7 +671,8 @@ export class Cylinder {
     if ((th1 > -180 && th1 <= 180) || this.geo.kin === 'crank2') acc.Wgross += dW;
     acc.qWall += Qu + Qb;
     const burned = dm * this.burn!.yU[FUEL] * (this.test.etaC ?? this.cfg.combustion.etaC);
-    acc.hrr += burned * this.fuel.LHV;
+    acc.hrr += burned * this.fuel.LHV + dm * qx;
+    acc.qN2O += dm * qx;
     acc.fuelBurned += burned;
     // Livengood–Wu integral on the end-gas state; onset → rapid end-gas burn
     const b = this.burn!;
@@ -696,7 +731,9 @@ export class Cylinder {
       b.mUrem -= dm;
       b.x = x1;
       const burned = dm * b.yU[FUEL] * (this.test.etaC ?? this.cfg.combustion.etaC);
-      acc.hrr += burned * this.fuel.LHV;
+      acc.hrr += burned * this.fuel.LHV + dm * b.qx;
+      acc.qN2O += dm * b.qx;
+      Uc += dm * b.qx;
       acc.fuelBurned += burned;
       if (b.mUrem < 1e-9 * C.mass || x1 > 0.99999) this.burn = null;
     } else if (this.burn) this.burn = null;

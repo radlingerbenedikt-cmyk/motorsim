@@ -40,7 +40,7 @@ import { reactProducts, sampleLambda } from '../combustion/products';
 import { airComposition, dryAirMass } from '../thermo/air';
 import { buildFuel, FUELS, liquidFuelEnthalpy, type FuelModel } from '../thermo/fuels';
 import { enthalpy, makeThermoContext, mixThermo, newComposition, newMixThermo, totalMass, type Composition, type ThermoContext } from '../thermo/mixture';
-import { CO2, FUEL, H2O, MOLAR_MASS_FIXED, N2, NSPEC, O2 } from '../thermo/species';
+import { CO2, FUEL, H2O, MOLAR_MASS_FIXED, N2, NASA_FIXED, NSPEC, O2, speciesH } from '../thermo/species';
 import { makeCam, valveLift, valveTiming, type CamInput, type ValveInput, type ValveTiming } from './cam';
 import type { EngineConfig, OperatingPoint, PipeInput, SimSettings } from './config';
 import { DEFAULT_SETTINGS } from './config';
@@ -185,6 +185,11 @@ export interface EngineResult {
   TexhValve: number;
   /** mass-flow-weighted gas temperature leaving the collector(s) (EGT sensor) [K] */
   Texh: number;
+  /**
+   * steady reading of the EGT thermocouple at the sensor position [K] (egtProbe below):
+   * convection-weighted gas temperature minus the radiation error
+   */
+  TexhProbe: number;
   TexhManifoldMean: number;
   pPlenumMean: number;
   pExhMean: number;
@@ -209,6 +214,8 @@ export interface EngineResult {
   deltaE: number;
   /** peak-to-peak instantaneous torque [Nm] */
   torquePeakToPeak: number;
+  /** water / methanol / nitrous injection of this cycle (null: none) */
+  aux: AuxResult | null;
   valvetrain: ValvetrainResult;
   /** wall-clock time / real time of the simulated cycle */
   simFactor: number;
@@ -258,6 +265,56 @@ interface CylPorts {
 }
 
 /** Actuator commands of an ECU for the next cycle (ECU-driven fuel system). */
+/**
+ * Additional injection ("Spielwiese"): water, water–methanol and nitrous oxide, sprayed
+ * into the intake ports. Water and methanol follow the fuel mass, nitrous a fixed mass flow.
+ */
+export interface AuxInjection {
+  /** water mass per fuel mass [-] */
+  water: number;
+  /** methanol mass per fuel mass [-] */
+  methanol: number;
+  /** nitrous oxide mass flow of the whole engine [kg/s] (0: off) */
+  n2o: number;
+  /** "wet" nitrous: extra fuel for the oxygen of the N2O at the operating λ */
+  n2oWet: boolean;
+}
+
+/** injected masses of one engine cycle [kg] and N2O decomposition heat released [J] */
+export interface AuxResult {
+  water: number;
+  methanol: number;
+  n2o: number;
+  n2oFuel: number;
+  qN2O: number;
+}
+
+/** latent heat of water at 25 °C [J/kg] */
+export const HFG_WATER = 2.442e6;
+/** methanol: lower heating value [J/kg] and latent heat at 25 °C [J/kg] */
+export const METHANOL_LHV = 19.9e6;
+export const METHANOL_HVAP = 1.17e6;
+/** N2O: oxygen mass fraction, formation enthalpy (released on decomposition) [J/kg] */
+export const N2O_O2_FRACTION = 15.999 / 44.013;
+export const N2O_DECOMP = 82.05e3 / 44.013e-3;
+/**
+ * latent heat of liquid N2O leaving the bottle [J/kg]: 376 kJ/kg at the normal boiling point,
+ * → 0 at the critical point (36.4 °C); ≈ 0.2–0.3 MJ/kg at usual bottle temperatures
+ */
+export const N2O_HVAP = 0.25e6;
+/**
+ * share of the water's latent heat taken from the charge in the intake (before IVC); the
+ * rest of the droplets evaporates in the cylinder during compression (−150…−30 °KW).
+ * Port water injection at full load: roughly half (Hoppe et al., SAE 2016-01-0675; Böhm et
+ * al., MTZ 2016) – the in-cylinder part lowers the compression temperature (knock) but
+ * does not raise the inducted air mass.
+ */
+export const WATER_PORT_EVAP = 0.4;
+const WATER_CYL_FROM = -150;
+const WATER_CYL_TO = -30;
+/** oxygen mass fraction of dry air */
+const AIR_O2 = 0.2314;
+
 export interface EngineControl {
   /** injected fuel mass per cylinder [kg] (from the injector model) */
   fuel: number[];
@@ -315,6 +372,14 @@ export class EngineSim {
   private valveKey = '';
   /** fuel to inject per cylinder this cycle [kg] and air estimate */
   private fuelPlan: number[] = [];
+  private aux: AuxInjection | null = null;
+  private auxAcc: AuxResult = { water: 0, methanol: 0, n2o: 0, n2oFuel: 0, qN2O: 0 };
+  /** non-fuel mass injected into each port this / last cycle (counted as "fresh" by the intake-valve tracer) [kg] */
+  private auxCyl: number[] = [];
+  private auxCylLast: number[] = [];
+  /** latent heat still to be taken from each cylinder's charge in the compression stroke [J] */
+  private latentPend: number[] = [];
+  private latentNow: number[] = [];
   private airLast: number[] = [];
   /** closed-loop λ correction factor per cylinder */
   private lambdaCorr: number[] = [];
@@ -338,7 +403,7 @@ export class EngineSim {
   private prevLocal: number[] = [];
   private lastAcc: (CylAcc | null)[] = [];
   private lastBurn: BurnInfo[] = [];
-  private acc = { hIn: 0, hOut: 0, air: 0, fuel: 0, hFuel: 0, mIn: 0, mOut: 0, mOutT: 0, egtM: 0, egtMT: 0 };
+  private acc = { hIn: 0, hOut: 0, air: 0, fuel: 0, hFuel: 0, mIn: 0, mOut: 0, mOutT: 0, egtM: 0, egtMT: 0, hAux: 0, mAux: 0 };
   cycles = 0;
   /** two-stroke crankcases and reed valves per cylinder (null otherwise) */
   private crankcases: (GasNode | null)[] = [];
@@ -842,6 +907,15 @@ export class EngineSim {
     if (this.boost) this.boost.cycleMultiple = Math.max(1, Math.round(k));
   }
 
+  /** water / water–methanol / nitrous injection (null or all zero: off) */
+  setAux(a: AuxInjection | null) {
+    this.aux = a && (a.water > 0 || a.methanol > 0 || a.n2o > 0) ? { ...a } : null;
+    for (const c of this.cyls) {
+      c.meohShare = this.aux ? this.aux.methanol / (1 + this.aux.methanol) : 0;
+      if (!this.aux || !(this.aux.n2o > 0)) c.n2oHeat = 0;
+    }
+  }
+
   setSparkTrim(t: number[] | null) {
     this.sparkTrim = t ? [...t] : null;
   }
@@ -1107,7 +1181,7 @@ export class EngineSim {
     this.lost = 0;
     const fp = (this.filmP = filmParameters(this.pManLast, this.portWallT, op.rpm));
     const lambdaSum = this.collectors.map(() => new Float64Array(NSPEC));
-    this.acc = { hIn: 0, hOut: 0, air: 0, fuel: 0, hFuel: 0, mIn: 0, mOut: 0, mOutT: 0, egtM: 0, egtMT: 0 };
+    this.acc = { hIn: 0, hOut: 0, air: 0, fuel: 0, hFuel: 0, mIn: 0, mOut: 0, mOutT: 0, egtM: 0, egtMT: 0, hAux: 0, mAux: 0 };
     net.qWall = 0;
     net.wShaft = 0;
     net.resyncAll();
@@ -1127,6 +1201,11 @@ export class EngineSim {
     const torque = new Float64Array(nSteps);
 
     let TcollSum = 0;
+    // EGT thermocouple: Σh, Σh·T_gas, Σ T_wall over the steps
+    let tcH = 0;
+    let tcHT = 0;
+    let tcW = 0;
+    let tcN = 0;
     let pPlSum = 0;
     let pExSum = 0;
     const U0 = this.totalEnergy();
@@ -1141,6 +1220,31 @@ export class EngineSim {
     const lossFrac = Math.min(fp.liquidLoss, 1 - fp.X);
     const hFuel = liquidFuelEnthalpy(this.fuel, inj.fuelTemp) + (1 - inj.evapFromCharge) * this.fuel.hVap;
     this.hFuel = hFuel;
+    // additional injection: specific enthalpies of the liquids/gases entering the port
+    const aux = this.test.closedValves ? null : this.aux;
+    const auxA = (this.auxAcc = { water: 0, methanol: 0, n2o: 0, n2oFuel: 0, qN2O: 0 });
+    this.auxCylLast = this.auxCyl;
+    this.auxCyl = this.cyls.map(() => 0);
+    let hW = 0;
+    let feqM = 0;
+    let hFeqM = 0;
+    let hWM = 0;
+    let hN2 = 0;
+    let hO2 = 0;
+    if (aux) {
+      const Tl = inj.fuelTemp;
+      // liquid water, evaporated by the charge
+      hW = speciesH(NASA_FIXED[H2O], Tl) / MOLAR_MASS_FIXED[H2O] - WATER_PORT_EVAP * HFG_WATER;
+      // methanol ≙ fuel of the same heating value + water (energy, O2 demand, CO2/H2O within
+      // a few %); the water part carries the rest of methanol's latent heat
+      feqM = Math.min(METHANOL_LHV / this.fuel.LHV, 1);
+      hFeqM = liquidFuelEnthalpy(this.fuel, Tl);
+      hWM = speciesH(NASA_FIXED[H2O], Tl) / MOLAR_MASS_FIXED[H2O] - WATER_PORT_EVAP * (feqM < 1 ? (METHANOL_HVAP - feqM * this.fuel.hVap) / (1 - feqM) : 0);
+      // nitrous: enters as N2 + ½O2 (atoms exact), cooled by its evaporation; the
+      // decomposition heat is released with the flame (Cylinder.n2oHeat)
+      hN2 = speciesH(NASA_FIXED[N2], Tl) / MOLAR_MASS_FIXED[N2] - N2O_HVAP;
+      hO2 = speciesH(NASA_FIXED[O2], Tl) / MOLAR_MASS_FIXED[O2] - N2O_HVAP;
+    }
     this.tbi = cfg.intake.runner.length <= 0;
     const thetaLocal = new Float64Array(this.nCyl);
     const isOpen = new Uint8Array(this.nCyl);
@@ -1270,6 +1374,68 @@ export class EngineSim {
           }
         }
       }
+      if (aux) {
+        for (let i = 0; i < this.nCyl; i++) {
+          const node = this.ports[i].port;
+          const fRef = (ctl ? ctl.fuel[i] : this.airLast[i] / (op.lambda * this.fuel.afrStoich)) / nSteps;
+          const c = this.cyls[i];
+          const tl = thetaLocal[i];
+          if (tl >= WATER_CYL_FROM && tl - dTheta < WATER_CYL_FROM) {
+            this.latentNow[i] = this.latentPend[i] ?? 0;
+            this.latentPend[i] = 0;
+          }
+          if ((this.latentNow[i] ?? 0) > 0 && tl >= WATER_CYL_FROM && tl < WATER_CYL_TO && !isOpen[i] && c.mode === 'single') {
+            const q = Math.min((this.latentNow[i] * dTheta) / Math.max(WATER_CYL_TO - tl, dTheta), this.latentNow[i]);
+            c.node.dU -= q;
+            this.latentNow[i] -= q;
+            this.acc.hAux -= q;
+          }
+          if (aux.water > 0 && fRef > 0) {
+            const m = aux.water * fRef;
+            this.net.addSpecies(node, H2O, m, m * hW);
+            this.latentPend[i] = (this.latentPend[i] ?? 0) + m * (1 - WATER_PORT_EVAP) * HFG_WATER;
+            this.acc.hAux += m * hW;
+            this.acc.mAux += m;
+            this.auxCyl[i] += m;
+            auxA.water += m;
+          }
+          if (aux.methanol > 0 && fRef > 0) {
+            const m = aux.methanol * fRef;
+            const mf = m * feqM;
+            const mw = m - mf;
+            this.net.addSpecies(node, FUEL, mf, mf * hFeqM);
+            if (mw > 0) {
+              this.net.addSpecies(node, H2O, mw, mw * hWM);
+              this.latentPend[i] = (this.latentPend[i] ?? 0) + (mw * (1 - WATER_PORT_EVAP) * (METHANOL_HVAP - feqM * this.fuel.hVap)) / (1 - feqM);
+            }
+            this.acc.hAux += mf * hFeqM + mw * hWM;
+            this.acc.mAux += m;
+            this.auxCyl[i] += mw;
+            auxA.methanol += m;
+          }
+          if (aux.n2o > 0) {
+            const m = (aux.n2o * dt) / this.nCyl;
+            const mO = m * N2O_O2_FRACTION;
+            this.net.addSpecies(node, O2, mO, mO * hO2);
+            this.net.addSpecies(node, N2, m - mO, (m - mO) * hN2);
+            this.cyls[i].n2oHeat += m * N2O_DECOMP;
+            this.acc.hAux += mO * hO2 + (m - mO) * hN2 + m * N2O_DECOMP;
+            this.acc.mAux += m;
+            this.auxCyl[i] += m;
+            auxA.n2o += m;
+            if (aux.n2oWet) {
+              const mf = (mO / AIR_O2 / (op.lambda * this.fuel.afrStoich)) * (this.ci ? 0 : 1);
+              if (mf > 0) {
+                this.net.addSpecies(node, FUEL, mf, mf * hFuel);
+                this.injected += mf;
+                this.acc.fuel += mf;
+                this.acc.hFuel += mf * hFuel;
+                auxA.n2oFuel += mf;
+              }
+            }
+          }
+        }
+      }
       if (ctl && this.tbi && !this.ci && !this.test.closedValves) {
         // single-point (throttle-body) injection: commanded mass spread evenly over the cycle
         let tot = 0;
@@ -1344,6 +1510,16 @@ export class EngineSim {
         for (let q = 0; q < NSPEC; q++) ls[q] += cn.m[q] / cn.mass;
       });
       TcollSum += this.collectors[0].T;
+      for (const l of this.egtLinks) {
+        const n = l.a;
+        const Tg = l.mdot >= 0 ? n.T : l.b.T;
+        const A = n.A > 0 ? n.A : l.kind === 'inertial' ? l.A : (Math.PI * Math.max(n.D, 0.03) ** 2) / 4;
+        const h = probeH(Math.abs(l.mdot) / Math.max(A, 1e-5), Tg);
+        tcH += h;
+        tcHT += h * Tg;
+        tcW += n.Twall;
+        tcN++;
+      }
       pPlSum += this.plenum.p;
       pExSum += this.collectors[0].p;
       if (trace) {
@@ -1380,7 +1556,9 @@ export class EngineSim {
     // that is open to ambient: closed-loop λ control on the trapped mixture (ideal λ
     // controller of the test bench) compensates fuel blown back out of the intake.
     accs.forEach((a, i) => {
-      if (a.airIv > 0) this.airLast[i] = a.airIv;
+      // the valve tracer counts injected water/N2O as fresh charge: take it out of the air
+      const airIv = a.airIv - (this.auxCylLast[i] ?? 0);
+      if (airIv > 0) this.airLast[i] = airIv;
       if (this.tbi && a.ivc && Number.isFinite(a.ivc.lambda) && a.ivc.lambda > 0) {
         // integral controller, gain 0.5 (the port/plenum fuel inventory delays the response)
         const r = Math.min(Math.max(a.ivc.lambda / op.lambda, 0.8), 1.25);
@@ -1446,8 +1624,8 @@ export class EngineSim {
         mTrapped: a.ivc ? a.ivc.m : NaN,
         residual: a.ivc ? a.ivc.res : NaN,
         lambdaTrapped: a.ivc ? a.ivc.lambda : NaN,
-        air: a.airIv,
-        volEff: a.airIv / (rhoDry * Vd1),
+        air: a.airIv - (this.auxCylLast[i] ?? 0),
+        volEff: (a.airIv - (this.auxCylLast[i] ?? 0)) / (rhoDry * Vd1),
         TexhValve: a.mEvOut > 0 ? a.mEvOutT / a.mEvOut : NaN,
         Qwall: a.qWall,
         knockOnset: a.knock ? a.knock.theta : NaN,
@@ -1489,7 +1667,7 @@ export class EngineSim {
     const Wb = bmep * VdT;
     const qNet = net.qWall;
     // net.wShaft: work of compressors (+) and turbines (−) on the gas
-    const energyRes = A.hIn + A.hFuel + net.wShaft - A.hOut - Wnet - qWall - qNet - (U1 - U0);
+    const energyRes = A.hIn + A.hFuel + A.hAux + net.wShaft - A.hOut - Wnet - qWall - qNet - (U1 - U0);
     const rhoPl = (this.plenum.p * this.dryAirFracAmb) / (this.plenum.th.R * this.plenum.T);
     // crank torque: subtract the friction torque (constant) → brake torque trace
     const Tfric = (fmep * VdT) / cycAng + Tsc;
@@ -1554,6 +1732,7 @@ export class EngineSim {
       TuMax,
       TexhValve: evM > 0 ? evMT / evM : NaN,
       Texh: A.egtM > 0 ? A.egtMT / A.egtM : A.mOut > 0 ? A.mOutT / A.mOut : TcollSum / nSteps,
+      TexhProbe: tcN > 0 && tcH > 0 ? probeReading(tcHT / tcH, tcH / tcN, tcW / tcN) : A.egtM > 0 ? A.egtMT / A.egtM : TcollSum / nSteps,
       TexhManifoldMean: TcollSum / nSteps,
       pPlenumMean: pPlSum / nSteps,
       pExhMean: pExSum / nSteps,
@@ -1567,13 +1746,14 @@ export class EngineSim {
       lambdaTrapped: lam / nI,
       burn: burn0,
       energyClosure: Qfuel > 0 ? energyRes / Qfuel : energyRes,
-      massClosure: A.mIn !== 0 ? (A.mIn + A.fuel - A.mOut) / A.mIn : 0,
+      massClosure: A.mIn !== 0 ? (A.mIn + A.fuel + A.mAux - A.mOut) / A.mIn : 0,
       cylinders,
       firing: this.firing,
       balance,
       irregularity: irr.delta,
       deltaE: irr.deltaE,
       torquePeakToPeak: tMax - tMin,
+      aux: this.aux ? { ...this.auxAcc, qN2O: accs.reduce((a, c) => a + (c.qN2O || 0), 0) } : null,
       valvetrain: V.info,
       simFactor: cycleMs / realMs,
       cycleMs,
@@ -1633,4 +1813,42 @@ export class EngineSim {
 /** Convenience: simulate one operating point to steady state. */
 export function simulatePoint(cfg: EngineConfig, op: OperatingPoint, settings?: SimSettings): EngineResult {
   return new EngineSim(cfg, op, settings).runToSteadyState(true);
+}
+
+/**
+ * EGT thermocouple (3-mm mineral-insulated sheath, oxidised Inconel, ε ≈ 0.8) in the
+ * pulsating exhaust flow. Convection: cylinder in cross flow, Churchill & Bernstein (1977)
+ *   Nu = 0.3 + 0.62·Re^½·Pr^⅓ / [1 + (0.4/Pr)^⅔]^¼ · [1 + (Re/282000)^⅝]^⅘,
+ * gas viscosity after Sutherland (air), k = μ·c_p/Pr. The probe sees the
+ * convection-weighted (≈ ṁ^½-weighted) gas temperature – lower than the mass-averaged
+ * one, because the hot blowdown carries most of the mass but adds little heat-transfer
+ * time (Heywood ch. 6.5/14.4: thermocouple ≈ time-averaged, mass-averaged ≈ 50–100 K
+ * higher) – and loses heat by radiation to the colder pipe wall:
+ *   h̄·(T_conv − T_tc) = ε·σ·(T_tc⁴ − T_wall⁴).
+ */
+const PROBE_D = 0.003;
+const PROBE_EPS = 0.8;
+const SIGMA = 5.670374e-8;
+
+/** heat-transfer coefficient of the probe at a mass flux G [kg/(m² s)] and gas temperature T [W/(m² K)] */
+export function probeH(G: number, T: number): number {
+  const mu = (1.458e-6 * T ** 1.5) / (T + 110.4);
+  const Pr = 0.72;
+  const k = (mu * 1150) / Pr;
+  const Re = (G * PROBE_D) / mu;
+  const Nu = 0.3 + ((0.62 * Math.sqrt(Re) * Pr ** (1 / 3)) / (1 + (0.4 / Pr) ** (2 / 3)) ** 0.25) * (1 + (Re / 282000) ** 0.625) ** 0.8;
+  return (Nu * k) / PROBE_D;
+}
+
+/** steady probe temperature from the convective balance with radiation to the wall [K] */
+export function probeReading(Tconv: number, h: number, Twall: number): number {
+  let T = Tconv;
+  for (let i = 0; i < 30; i++) {
+    const f = h * (Tconv - T) - PROBE_EPS * SIGMA * (T ** 4 - Twall ** 4);
+    const df = -h - 4 * PROBE_EPS * SIGMA * T ** 3;
+    const dT = -f / df;
+    T += dT;
+    if (Math.abs(dT) < 1e-4) break;
+  }
+  return T;
 }

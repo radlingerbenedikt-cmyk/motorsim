@@ -629,8 +629,8 @@ export function buildReport(inp: ReportInput, opt?: { compress?: boolean }): jsP
       case 'temps': {
         const keys = ['egt', 'egtValve', 'tTurbineIn', 'pistonTemp', 'valveTemp', 'coolant', 'oil', 'iatPost'];
         const names: Record<string, string> = {
-          egt: 'Abgas Krümmer',
-          egtValve: 'Abgas Auslassventil',
+          egt: 'Abgas (Thermoelement)',
+          egtValve: 'Abgas Auslassventil (Gas)',
           tTurbineIn: 'vor Turbine',
           pistonTemp: 'Kolben',
           valveTemp: 'Auslassventil',
@@ -722,6 +722,10 @@ export function buildReport(inp: ReportInput, opt?: { compress?: boolean }): jsP
           ],
           2,
         );
+        if (R.vmaxRun)
+          w.kv([['Höchstgeschwindigkeit', `${n(R.vmaxRun.v, 1)} km/h im ${R.vmaxRun.gear}. Gang bei ${n(R.vmaxRun.rpm, 0)} 1/min (${R.vmaxRun.limit === 'rpm' ? 'Drehzahlgrenze' : `Luftwiderstand, Gleichgewicht ca. ${n(R.vmaxRun.vEq, 0)} km/h`})`]], 1);
+        const slip = (R.timeslip ?? []).filter((x) => Number.isFinite(x.t));
+        if (slip.length) w.table(['Zeitzettel', 'Zeit [s]', 'Geschwindigkeit [km/h]'], slip.map((x) => [x.label, n(x.t, 3), n(x.v, 1)]), [40, 30, 40]);
         if (R.lapTimes.length) {
           const best = Math.min(...R.lapTimes);
           w.table(

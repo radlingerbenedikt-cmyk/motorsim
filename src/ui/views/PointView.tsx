@@ -36,7 +36,8 @@ function Kpis({ r, reference: ref }: { r: EngineResult; reference: EngineResult 
       {k('Brennd. 10–90 %', r.burn?.rapidAngle ?? NaN, '°KW', ref?.burn?.rapidAngle ?? undefined, 'Aus dem Flammenmodell: Turbulenz (∝ Kolbengeschwindigkeit) und laminare Flammengeschwindigkeit (λ, Restgas, p, T).')}
       {k('η_e', r.etaBrake * 100, '%', ref && ref.etaBrake * 100, 'Effektiver Wirkungsgrad: Kurbelwellenarbeit / Kraftstoffenergie.')}
       {k('b_e', r.bsfc, 'g/kWh', ref?.bsfc, 'Spezifischer Kraftstoffverbrauch.')}
-      {k('EGT', r.Texh - 273.15, '°C', ref && ref.Texh - 273.15, 'Massengemittelte Abgastemperatur am Krümmeraustritt.', r.Texh - 273.15 > 1000)}
+      {k('EGT (Messfühler)', r.TexhProbe - 273.15, '°C', ref && ref.TexhProbe - 273.15, 'Anzeige eines 3-mm-Thermoelements an der Messstelle (vor Turbine bzw. Sammelrohr): konvektiv gewichtete Gastemperatur abzüglich Strahlungsverlust an die Rohrwand – das, was ein realer Abgasfühler zeigt.', r.TexhProbe - 273.15 > 980)}
+      {k('EGT Gas', r.Texh - 273.15, '°C', ref && ref.Texh - 273.15, 'Massengemittelte Gastemperatur am Krümmeraustritt (physikalischer Wert, ≈ 50–100 K über der Fühleranzeige).', r.Texh - 273.15 > 1050)}
       {k('λ eingeschl.', r.lambdaTrapped, '-', ref?.lambdaTrapped, 'Luftverhältnis der im Zylinder eingeschlossenen Ladung.')}
       {k('EGT Auslassventil', r.TexhValve - 273.15, '°C', ref && ref.TexhValve - 273.15, 'Massengemittelte Gastemperatur direkt hinter dem Auslassventil (heißer als am Krümmeraustritt).')}
       {k('p Abgas (Mittel)', r.pExhMean / 1e5, 'bar', ref && ref.pExhMean / 1e5, 'Mittlerer Abgasgegendruck im Sammelrohr (absolut).')}

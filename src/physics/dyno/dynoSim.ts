@@ -71,6 +71,9 @@ import {
 import { defaultRoad, RoadVehicle, type RoadInput, type RoadSummary } from './road';
 
 export type DynoType = 'engine' | 'chassis';
+/** response time of the EGT thermocouple [s] */
+const EGT_TAU = 1.0;
+
 export type DynoMode = 'steady' | 'ramp' | 'inertia' | 'loadstep' | 'mapgrid' | 'idle' | 'manual' | 'program' | 'road';
 
 export const MODE_NAMES: Record<DynoMode, string> = {
@@ -99,9 +102,26 @@ export interface PlayTrim {
   boost: number;
   /** spark [°KW]: + = earlier */
   spark: number;
+  /** water injection [% of the fuel mass] */
+  water?: number;
+  /** water–methanol injection 50/50 [% of the fuel mass] */
+  wmi?: number;
+  /** nitrous oxide: nominal shot [PS] (jetted N2O flow N2O_PER_PS per PS), 0 = off */
+  n2o?: number;
+  /** nitrous: armed above this engine speed [1/min] (and with the pedal/throttle ≥ 90 %) */
+  n2oRpm?: number;
+  /** nitrous "dry" (no extra fuel; the mixture goes lean) instead of "wet" */
+  n2oDry?: boolean;
 }
 
-export const NO_PLAY: PlayTrim = { enabled: false, fuel: 0, boost: 0, spark: 0 };
+export const NO_PLAY: PlayTrim = { enabled: false, fuel: 0, boost: 0, spark: 0, water: 0, wmi: 0, n2o: 0, n2oRpm: 3000, n2oDry: false };
+
+/**
+ * N2O jetting per nominal PS of the shot [kg/s]: 100 PS ≈ 2.2 kg/min (≈ 4.9 lb/min; a wet
+ * system with ≈ 0.35 brake efficiency gains ≈ 45 PS per kg/min, motorsim and the usual
+ * jet charts of the nitrous suppliers)
+ */
+export const N2O_PER_PS = 0.022 / 60;
 
 /**
  * Test-bench knock control (without ECU): cylinder-selective spark retard from the
@@ -339,9 +359,13 @@ export const DYNO_CHANNELS = [
   { key: 'brake', label: 'Bremsenerregung', unit: '%' },
   { key: 'map', label: 'Saugrohrdruck', unit: 'bar' },
   { key: 'pExh', label: 'Abgasgegendruck', unit: 'bar' },
-  { key: 'egt', label: 'Abgastemperatur Krümmer', unit: '°C' },
-  { key: 'egtValve', label: 'Abgastemperatur Auslassventil', unit: '°C' },
+  { key: 'egt', label: 'Abgastemperatur (Thermoelement)', unit: '°C' },
+  { key: 'egtGas', label: 'Abgastemperatur Gas, massengemittelt', unit: '°C' },
+  { key: 'egtValve', label: 'Abgastemperatur Auslassventil (Gas)', unit: '°C' },
   { key: 'airFlow', label: 'Luftmassenstrom', unit: 'kg/h' },
+  { key: 'waterFlow', label: 'Wasser-/Methanol-Einspritzung', unit: 'kg/h' },
+  { key: 'n2oFlow', label: 'Lachgas (N2O)', unit: 'kg/min' },
+  { key: 'n2oUsed', label: 'Lachgas verbraucht', unit: 'kg' },
   { key: 'fuelFlow', label: 'Kraftstoffmassenstrom', unit: 'kg/h' },
   { key: 'bsfc', label: 'spez. Verbrauch', unit: 'g/kWh' },
   { key: 'volEff', label: 'Liefergrad', unit: '-' },
@@ -394,7 +418,7 @@ export const DYNO_CHANNELS = [
   { key: 'wgDuty', label: 'WG-Tastverhältnis / VTG-Stellung (ECU)', unit: '%' },
   { key: 'wgPos', label: 'Wastegate-Öffnung', unit: '%' },
   { key: 'pTurbineIn', label: 'Druck vor Turbine', unit: 'bar' },
-  { key: 'tTurbineIn', label: 'Temperatur vor Turbine', unit: '°C' },
+  { key: 'tTurbineIn', label: 'Gastemperatur vor Turbine', unit: '°C' },
   { key: 'scPower', label: 'Kompressor-Antriebsleistung', unit: 'kW' },
   { key: 'bov', label: 'Schubumluftventil offen', unit: '-' },
   { key: 'antiLag', label: 'Anti-Lag aktiv', unit: '-' },
@@ -583,6 +607,8 @@ export class DynoSim {
   private message = '';
   private wallStart = 0;
   private wallUsed = 0;
+  /** EGT thermocouple temperature with its response lag [K] */
+  private egtTc = NaN;
   /** cycles represented by the last computed cycle (road simulation, fast computation) */
   cycleMul = 1;
   private energy = { engine: 0, losses: 0, brake: 0, ke0: 0 };
@@ -828,6 +854,29 @@ export class DynoSim {
     const T = h.ecu.cfg.tables;
     const inp = { rpm, pedal: this.input * 100, clt: this.thermal.s.Tc - 273.15 };
     return Math.min(Math.max((lookup(T.pedalMap, inp) + (h.ecu.cfg.idle.enabled ? lookup(T.idleBase, inp) : 0)) / 100, 0.001), 1);
+  }
+
+  /** "Spielwiese" water / water–methanol / nitrous for this cycle (nitrous armed at WOT above n2oRpm) */
+  private n2oUsed = 0;
+  private n2oOn = false;
+
+  private auxInjection(rpm: number) {
+    const p = this.play;
+    if (!p.enabled || this.starterOn || this.phase === 'coast') {
+      this.n2oOn = false;
+      return null;
+    }
+    const wmi = (p.wmi ?? 0) / 100;
+    const pedal = this.input;
+    // hysteresis: armed at ≥ 90 % input and n ≥ n2oRpm, off below 85 % or 100 1/min under
+    const lim = p.n2oRpm ?? 3000;
+    this.n2oOn = (p.n2o ?? 0) > 0 && (this.n2oOn ? pedal >= 0.85 && rpm >= lim - 100 : pedal >= 0.9 && rpm >= lim);
+    return {
+      water: (p.water ?? 0) / 100 + wmi / 2,
+      methanol: wmi / 2,
+      n2o: this.n2oOn ? (p.n2o ?? 0) * N2O_PER_PS : 0,
+      n2oWet: !p.n2oDry,
+    };
   }
 
   /** highest engine speed the test asks for [1/min] */
@@ -1401,7 +1450,9 @@ export class DynoSim {
     }
     this.cycleMul = kMul;
     this.sim.setCycleMultiple(kMul);
+    this.sim.setAux(this.auxInjection(rpmE));
     const r = this.sim.runCycle(false);
+    if (r.aux) this.n2oUsed += r.aux.n2o * kMul;
     this.last = r;
     this.benchKnockStep(r, (kMul * 60 * this.rpc) / Math.max(rpmE, 50));
     // damage: component loads of this cycle; leaks/seized rotors act from the next cycle on
@@ -1481,6 +1532,9 @@ export class DynoSim {
       Fx = sumFx / n;
       Tmeas = NaN;
     }
+    // EGT thermocouple: first-order response (3-mm sheath, τ ≈ 1 s in exhaust flow)
+    const dtReal = this.t - t0 || Dt;
+    this.egtTc = Number.isFinite(this.egtTc) ? this.egtTc + (r.TexhProbe - this.egtTc) * (1 - Math.exp(-dtReal / EGT_TAU)) : r.TexhProbe;
     // thermal model: heat flows of the cycle just simulated
     const qWall = r.Qwall * (rpmE / (60 * this.rpc));
     const pFric = (r.fmep * this.Vd * rpmE * W) / (2 * Math.PI * this.rpc);
@@ -1614,10 +1668,14 @@ export class DynoSim {
       brake: this.brake.u * 100,
       map: r ? r.pPlenumMean / 1e5 : NaN,
       pExh: r ? r.pExhMean / 1e5 : NaN,
-      egt: r ? r.Texh - 273.15 : NaN,
+      egt: Number.isFinite(this.egtTc) ? this.egtTc - 273.15 : r ? r.TexhProbe - 273.15 : NaN,
+      egtGas: r ? r.Texh - 273.15 : NaN,
       egtValve: r ? r.TexhValve - 273.15 : NaN,
       airFlow: r ? r.mAir * (rpmTrue / (60 * this.rpc)) * 3600 : NaN,
       fuelFlow: r ? r.mFuel * (rpmTrue / (60 * this.rpc)) * 3600 : NaN,
+      waterFlow: r && r.aux ? (r.aux.water + r.aux.methanol) * (rpmTrue / (60 * this.rpc)) * 3600 : 0,
+      n2oFlow: r && r.aux ? r.aux.n2o * (rpmTrue / (60 * this.rpc)) * 60 : 0,
+      n2oUsed: this.n2oUsed,
       bsfc: r ? r.bsfc : NaN,
       volEff: r ? r.volEff : NaN,
       pMax: r ? r.pMax / 1e5 : NaN,

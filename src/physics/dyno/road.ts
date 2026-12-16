@@ -76,6 +76,11 @@ export interface RoadInput {
   /** powershift gearbox (dual-clutch / automatic): shifts without traction interruption */
   powershift?: boolean;
   /**
+   * top-speed run: the run ends when the speed no longer rises (mean acceleration over
+   * 2 s below 0.05 m/s²) or at the end of the route
+   */
+  vmaxRun?: boolean;
+  /**
    * computation speed: 0 = every engine cycle computed, 1 = fast, 2 = very fast. In
    * steady driving (no shift, no pedal or brake change) one computed cycle stands for
    * several cycles up to ≈ 50 / 120 ms (mechanics, turbo, heat and fuel scaled).
@@ -180,6 +185,30 @@ export const ROAD_PRESETS: { id: string; name: string; text: string; road: Omit<
     },
   },
   {
+    id: 'drag8',
+    name: 'Drag Race 1/8 Meile (201 m)',
+    text: 'Stehender Start mit Launch-Drehzahl, Vollgas über 201,17 m. Zeitzettel: 60 ft, 330 ft, 1/8 Meile mit Endgeschwindigkeit.',
+    road: { name: 'Drag 1/8 Meile', laps: 1, timeLapse: 1, segments: [seg(201.168, 0, 0, '1/8 Meile')] },
+  },
+  {
+    id: 'drag4',
+    name: 'Drag Race 1/4 Meile (402 m)',
+    text: 'Stehender Start mit Launch-Drehzahl, Vollgas über 402,34 m. Zeitzettel: 60 ft, 330 ft, 1/8 Meile, 1000 ft, 1/4 Meile mit Endgeschwindigkeit.',
+    road: { name: 'Drag 1/4 Meile', laps: 1, timeLapse: 1, segments: [seg(402.336, 0, 0, '1/4 Meile')] },
+  },
+  {
+    id: 'drag2',
+    name: 'Drag Race 1/2 Meile (805 m)',
+    text: 'Halbe Meile aus dem Stand – zeigt neben der Traktion auch die Leistung bei hoher Geschwindigkeit.',
+    road: { name: 'Drag 1/2 Meile', laps: 1, timeLapse: 1, segments: [seg(804.672, 0, 0, '1/2 Meile')] },
+  },
+  {
+    id: 'vmax',
+    name: 'Vmax-Messung (Höchstgeschwindigkeit, 20 km Gerade)',
+    text: 'Stehender Start, Vollgas durch alle Gänge, bis die Geschwindigkeit nicht mehr steigt. Ergebnis: Vmax, Gang und Drehzahl, begrenzt durch Luftwiderstand oder Drehzahl.',
+    road: { name: 'Vmax-Messung', laps: 1, timeLapse: 1, vmaxRun: true, segments: [seg(20000, 0, 0, 'Vmax-Gerade')] },
+  },
+  {
     id: 'drag',
     name: 'Beschleunigung 0–200 km/h / Viertelmeile',
     text: 'Stehender Start, Vollgas, eine Gerade von 1 km: Beschleunigungszeiten und Schaltpunkte.',
@@ -251,7 +280,21 @@ export interface RoadSummary {
   quarterMile: number;
   quarterMileSpeed: number;
   timeLapse: number;
+  /** drag-race time slip: elapsed time [s] and speed [km/h] at the marks (NaN: not reached) */
+  timeslip: { label: string; dist: number; t: number; v: number }[];
+  /** top-speed run: speed reached, gear, engine speed, limit and equilibrium estimate */
+  vmaxRun: { v: number; gear: number; rpm: number; limit: 'drag' | 'rpm'; vEq: number } | null;
 }
+
+/** drag-race marks [m] (60 ft … 1/2 mile) */
+export const TIMESLIP_MARKS: { label: string; dist: number }[] = [
+  { label: '60 ft', dist: 18.288 },
+  { label: '330 ft', dist: 100.584 },
+  { label: '1/8 Meile', dist: 201.168 },
+  { label: '1000 ft', dist: 304.8 },
+  { label: '1/4 Meile', dist: 402.336 },
+  { label: '1/2 Meile', dist: 804.672 },
+];
 
 export interface RoadCommand {
   /** engine speed set point [1/min] and its rate [1/min/s] */
@@ -259,7 +302,7 @@ export interface RoadCommand {
   rpmRate: number;
   /** driver's pedal 0…1 */
   pedal: number;
-  /** last lap completed */
+  /** last lap completed (or top speed reached) */
   finished: boolean;
 }
 
@@ -294,6 +337,11 @@ export class RoadVehicle {
   private pedalRef = 1;
   t100 = NaN;
   t200 = NaN;
+  private slip: { t: number; v: number }[] = TIMESLIP_MARKS.map(() => ({ t: NaN, v: NaN }));
+  /** speed history every 0.5 s (top-speed run) */
+  private vHist: { t: number; v: number }[] = [];
+  private vmaxDone: RoadSummary['vmaxRun'] = null;
+  private readonly redline: number;
   quarterMile = NaN;
   quarterMileSpeed = NaN;
   private readonly L: number;
@@ -315,6 +363,7 @@ export class RoadVehicle {
     this.Je = Je;
     this.rho = rho;
     this.L = Math.max(routeLength(road), 1);
+    this.redline = redline;
     this.eta = drivetrainEfficiency(veh);
     this.shiftRpm = road.shiftRpm > 0 ? road.shiftRpm : Math.round(redline * 0.97);
     this.launchRpm = road.launchRpm > 0 ? road.launchRpm : Math.max(2500, Math.round(this.shiftRpm * 0.4));
@@ -418,6 +467,11 @@ export class RoadVehicle {
     } else {
       this.piI = Math.min(this.piI + 0.2 * h, 0.4);
     }
+    // rev limit in the top gear (no upshift left): the pedal is cut back above the redline
+    if (this.gear >= veh.gears.length && this.state === 'drive') {
+      const over = this.rpmAt(this.v) - this.redline;
+      if (over > -100) pedal *= Math.min(Math.max(-over / 200 + 0.5, 0), 1);
+    }
     // progressive throttle (corner exit): pedal rises at most 2.5 /s, lifting is immediate
     if (this.state === 'drive' && pedal > this.lastPedalCmd) pedal = Math.min(pedal, this.lastPedalCmd + 2.5 * h);
     // steady driving: pedal within ±2 % of the reference since the last change, brake unchanged
@@ -509,7 +563,36 @@ export class RoadVehicle {
       this.quarterMile = this.time;
       this.quarterMileSpeed = kmh;
     }
+    TIMESLIP_MARKS.forEach((mk, k) => {
+      const sl = this.slip[k];
+      if (Number.isFinite(sl.t) || this.distance < mk.dist) return;
+      // interpolate within the step
+      const f = dx > 0 ? Math.min(Math.max((mk.dist - (this.distance - dx)) / dx, 0), 1) : 1;
+      sl.t = this.time - h * (1 - f);
+      sl.v = kmh;
+    });
     let finished = false;
+    // top-speed run: speed no longer rising
+    if (this.road.vmaxRun && this.state === 'drive') {
+      const last = this.vHist[this.vHist.length - 1];
+      if (!last || this.time - last.t >= 0.5) this.vHist.push({ t: this.time, v: this.v });
+      if (this.vHist.length > 8) this.vHist.shift();
+      const H = this.vHist;
+      if (H.length >= 5 && this.time > 8 && this.gear > 1) {
+        const a2 = (H[H.length - 1].v - H[H.length - 5].v) / (H[H.length - 1].t - H[H.length - 5].t);
+        if (a2 < 0.05) {
+          // equilibrium estimate: a falls linearly with v near the top speed
+          const a1 = (H[H.length - 3].v - H[H.length - 5].v) / (H[H.length - 3].t - H[H.length - 5].t);
+          const a0 = (H[H.length - 1].v - H[H.length - 3].v) / (H[H.length - 1].t - H[H.length - 3].t);
+          const dv = (H[H.length - 1].v - H[H.length - 3].v) / 2 + 1e-6;
+          const slope = (a0 - a1) / Math.max(dv, 1e-3);
+          const vEq = slope < -1e-4 && a0 > 0 ? this.v - a0 / slope : this.v;
+          const rpm = this.rpmAt(this.v);
+          this.vmaxDone = { v: this.vmax * 3.6, gear: this.gear, rpm, limit: rpm > this.redline - 150 ? 'rpm' : 'drag', vEq: Math.max(vEq, this.v) * 3.6 };
+          finished = true;
+        }
+      }
+    }
     if (this.x >= this.L) {
       this.x -= this.L;
       this.lap++;
@@ -553,6 +636,8 @@ export class RoadVehicle {
       quarterMile: this.quarterMile,
       quarterMileSpeed: this.quarterMileSpeed,
       timeLapse,
+      timeslip: TIMESLIP_MARKS.map((m, k) => ({ ...m, t: this.slip[k].t, v: this.slip[k].v })),
+      vmaxRun: this.vmaxDone,
     };
   }
 }

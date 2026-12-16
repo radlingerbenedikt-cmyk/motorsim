@@ -329,11 +329,39 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     Motor hält – der Lauf endet beim Motorschaden.
   - Ergebnis: Rundenzeiten, Laufleistung, V_max und Schnitt, 0–100/0–200 km/h, Viertelmeile, Verbrauch in
     l/100 km, Volllastanteil, Schaltvorgänge.
+  - **Drag Race** 1/8, 1/4 und 1/2 Meile: stehender Start mit Launch-Drehzahl, Vollgas. Der **Zeitzettel**
+    zeigt 60 ft, 330 ft, 1/8 Meile, 1000 ft, 1/4 Meile und 1/2 Meile mit Zeit und Geschwindigkeit
+    (innerhalb des Zeitschritts interpoliert). M2 im Sportcoupé: 60 ft 2,39 s, 1/8 Meile 8,44 s bei
+    152 km/h, 1/4 Meile 12,65 s bei 190 km/h.
+  - **Vmax-Messung** (20 km Gerade): Vollgas durch alle Gänge, bis die Beschleunigung über 2 s unter
+    0,05 m/s² fällt. Ergebnis: Höchstgeschwindigkeit, Gang, Drehzahl, Begrenzung durch Luftwiderstand oder
+    Drehzahl (im letzten Gang nimmt der Fahrer am Begrenzer das Gas zurück) und die hochgerechnete
+    Gleichgewichtsgeschwindigkeit. K20A2 im Kompaktwagen: 222 km/h im 6. Gang bei 6530 1/min
+    (luftwiderstandsbegrenzt).
 - **Spielwiese: Sprit · Dampf · Zündung** (zuschaltbar unter den Instrumenten): drei Regler für mehr/weniger
   Kraftstoff (±30 %), Ladedruck (−1 … +1,5 bar) und Zündung (±15°), live auch während der Messung. Ohne ECU
   wirken sie auf λ, die Zündkennlinie und den Ladedruckregler des Prüfstands (ohne Prüfstands-Soll vom
   Federdruck des Wastegates aus), mit ECU auf Einspritzmenge, Zündwinkel und das Ladedruck-Soll der ECU.
   Klopfregelung, Überladedruck-Abschaltung und Schadensmodell bleiben aktiv.
+- **Spielwiese: Wasser · Wasser-Methanol · Lachgas** (gleiche Box, eigene Regler):
+  - **Wasser** und **Wasser-Methanol 50/50** (0–60 % der Kraftstoffmasse) werden mit dem Kraftstoff in die
+    Saugkanäle gesprüht. Die Verdampfungswärme (2,44 MJ/kg Wasser, 1,17 MJ/kg Methanol) wird zu ≈ 40 % im
+    Kanal der Ladung entzogen (mehr Luft im Zylinder), der Rest während der Verdichtung (−150 … −30 °KW):
+    kühleres Endgas, weniger Klopfneigung, kühleres Abgas. Ohne den Klopfabstand zu nutzen bringt Wasser
+    nur wenige Prozent; die Leistung kommt über frühere Zündung oder mehr Ladedruck.
+    Beispiel K20A2 6000 1/min, 30 % Wasser: +2 % Leistung, T_IVC −21 K, Endgas −90 K,
+    Klopfintegral 0,55 → 0,32.
+  - Methanol wird als Kraftstoff gleichen Heizwerts (19,9 MJ/kg) plus Wasser abgebildet (Energie,
+    O₂-Bedarf, CO₂/H₂O auf wenige % genau): Es verbrennt mit (das Gemisch wird fetter) und hebt die
+    Oktanzahl nach Massenanteil mit den Mischoktanzahlen ROZ 129 / MOZ 102.
+  - **Lachgas** (Nenngröße der Düse 0–300 PS, 100 PS ≈ 2,2 kg/min N₂O): scharf erst bei ≥ 90 % Gas und ab
+    einer einstellbaren Drehzahl. Das N₂O kommt flüssig aus der Flasche und verdampft (0,25 MJ/kg Kühlung).
+    Es geht als N₂ + ½O₂ (Atome exakt) ins Saugrohr; seine Bildungsenthalpie (+1,86 MJ/kg) wird beim
+    Zerfall in der Flamme frei, anteilig zur verbrannten Masse. „Nass“ spritzt Kraftstoff für den
+    Lachgas-Sauerstoff beim eingestellten λ dazu, „trocken“ nicht (der Motor magert ab). Das N₂O-Gas
+    verdrängt einen Teil der Luft. Beispiel K20A2 6000 1/min: 1 kg/min +45 PS, 2 kg/min +89 PS bei
+    gleichem λ, Spitzendruck 64 → 90 bar.
+  - Kanäle: Wasser-/Methanol-Einspritzung [kg/h], Lachgas [kg/min], Lachgas verbraucht [kg].
 - **Dashboard** (Reiter): frei zusammenstellbares 12-Spalten-Raster für große und breite Bildschirme
   (Vollbild-Taste). Auf dem Handy werden die Widgets zweispaltig gestapelt.
   - Widgets: Rundinstrument und Digitalanzeige je Messkanal, Zeitverlauf (bis 5 Kanäle, Zeitfenster
@@ -352,6 +380,15 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
   12°) und gibt sie danach langsam wieder frei (1°/s). Die Rücknahme wirkt auf die Zündkennlinie und die
   Spielwiese. Sie erscheint in den Kanälen kr1…kr8, im Klopfbalken „(Prüfstand)“ und im aufgezeichneten
   Zündwinkel. Mit ECU regelt die ECU.
+- **Abgastemperatur wie gemessen**: Der Kanal „Abgastemperatur (Thermoelement)“ und die KPI „EGT
+  (Messfühler)“ zeigen jetzt, was ein 3-mm-Mantelthermoelement im Krümmer anzeigt – nicht mehr die
+  massengemittelte Gastemperatur. Der Fühler sieht die konvektionsgewichtete Temperatur (Wärmeübergang
+  nach Churchill–Bernstein im pulsierenden Strom: die heiße Vorauslassphase bringt viel Masse, aber wenig
+  Messzeit) und verliert Wärme durch Strahlung an die kältere Rohrwand (ε = 0,8); dazu eine Zeitkonstante
+  von 1 s. Er liest dadurch 50–70 K unter dem Massenmittel, wie in der Literatur (Heywood Kap. 6.5/14.4).
+  N55 bei 6500 1/min: Gas 1018 °C, Fühler 959 °C; K20A2 bei 7400 1/min: Gas 938 °C, Fühler 875 °C.
+  Die Gastemperatur (massengemittelt), die Gastemperatur am Auslassventil und die vor der Turbine
+  bleiben als eigene Kanäle; die Bauteilbelastung rechnet weiter mit dem Gas.
 - **Maximalwerte mit Drehzahl** (Ergebnis): Die Tabelle zeigt die Höchstwerte von Leistung, Drehmoment,
   Abgas-, Kolben-, Ventil-, Kühlmittel-, Öl- und Ladelufttemperatur, Ladedruck, Laderdrehzahl,
   Spitzendruck, Klopfintensität und Klopfrücknahme sowie fettestes/magerstes λ und den niedrigsten
