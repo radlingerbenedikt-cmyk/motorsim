@@ -336,8 +336,9 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     mit der Kühlerluft (≈ ¼ der Fahrgeschwindigkeit, mind. 1,5 m/s), beheizt von Kühlerabwärme, Motorblock
     und Krümmer, Zeitkonstante 60 s; der Luftfilter saugt ≈ 35 % Motorraumluft (gleiche absolute Feuchte).
     Kanäle: Ansaugluft (Luftfilter), Motorraum, LLK-Netz. Ergebnis N55 im Sportcoupé auf dem
-    Grand-Prix-Kurs: Die Rundenzeiten bleiben auf 0,1 s gleich – der bessere Ladeluftkühler auf den Geraden
-    gleicht die wärmere Ansaugluft aus; das Kühlmittel liegt ≈ 7 K höher. Spürbar wird der Hitzestau bei
+    Grand-Prix-Kurs, 2 Runden bei 25 °C: Motorraum steigt auf 45 °C, Ansaugluft auf 32 °C, Kühlmittel
+    ≈ 99 °C statt 90 °C; die Rundenzeiten bleiben auf 0,1 s gleich (162,0/157,0 s) – der bessere
+    Ladeluftkühler auf den Geraden gleicht die wärmere Ansaugluft weitgehend aus. Spürbar wird der Hitzestau bei
     langsamer Fahrt, im Stand, an heißen Tagen und bei langen Läufen mit Zeitraffer.
   - **Drag Race** 1/8, 1/4 und 1/2 Meile: stehender Start mit Launch-Drehzahl, Vollgas. Der **Zeitzettel**
     zeigt 60 ft, 330 ft, 1/8 Meile, 1000 ft, 1/4 Meile und 1/2 Meile mit Zeit und Geschwindigkeit
