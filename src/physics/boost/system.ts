@@ -191,6 +191,13 @@ export class BoostSystem {
   readonly turbos: TurboUnit[] = [];
   /** cycle-gain on the rotor speed change (steady-state acceleration) */
   accel = 1;
+  /**
+   * cycle multiple k (dyno road simulation, fast computation): the cycle just computed
+   * stands for k cycles – rotor speed, intercooler core temperature and the bench boost
+   * integral change k times as much (explicit Euler over k·T_cycle).
+   */
+  cycleMultiple = 1;
+  private TcoreStart = 298;
   cmd: BoostCommand = { ...DEFAULT_BOOST_COMMAND };
   /** test-bench boost controller: target manifold pressure (gauge) [Pa], null = actuators open loop */
   target: number | null = null;
@@ -529,6 +536,7 @@ export class BoostSystem {
     this.t = 0;
     this.p2Sum = this.T2Sum = this.pICSum = this.TICSum = this.bovSum = 0;
     this.icQ = 0;
+    this.TcoreStart = this.Tcore;
     this.scE = this.scM = this.scPrSum = this.scT2Sum = 0;
     for (const u of this.turbos) {
       u.eT = u.eC = u.eF = 0;
@@ -678,6 +686,11 @@ export class BoostSystem {
         const lim = 0.25 * Math.max(u.omega, 0.1 * ((t.maxSpeed * TWO_PI) / 60));
         u.omega = Math.max(u.omega + Math.min(Math.max(d, -lim), lim), 0);
       }
+      if (this.cycleMultiple > 1 && !u.seized) {
+        const d = (this.cycleMultiple - 1) * (u.omega - u.omegaStart);
+        const lim = 0.3 * Math.max(u.omega, 0.1 * ((t.maxSpeed * TWO_PI) / 60));
+        u.omega = Math.max(u.omega + Math.min(Math.max(d, -lim), lim), 0);
+      }
       const s = u.comp.st;
       const m = Math.max(s.m, 1e-12);
       const rpmMean = (u.omegaSum / T / TWO_PI) * 60;
@@ -725,11 +738,12 @@ export class BoostSystem {
       // integral activation window |e| < 0.15 bar (as in motorsport ECUs): during spool-up
       // the large error is handled by the P part, the integral only trims the steady state
       if (throttled) this.benchI *= 0.8;
-      else if (Math.abs(e) < 0.15 && (raw < 1 || e < 0) && (raw > 0 || e > 0)) this.benchI = Math.min(Math.max(this.benchI + ki * e, 0), 1);
+      else if (Math.abs(e) < 0.15 && (raw < 1 || e < 0) && (raw > 0 || e > 0)) this.benchI = Math.min(Math.max(this.benchI + ki * e * this.cycleMultiple, 0), 1);
       const u = Math.min(Math.max(this.benchI + kp * e, 0), 1);
       if (vtg) this.cmd.vtgPos = 1 - u;
       else this.cmd.wgDuty = u;
     }
+    if (this.cycleMultiple > 1) this.Tcore += (this.cycleMultiple - 1) * (this.Tcore - this.TcoreStart);
     const s = this.cfg.supercharger;
     return {
       kind: this.cfg.kind,

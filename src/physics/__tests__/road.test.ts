@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DynoSim, defaultDynoConfig, runDynoTest, type DynoConfig } from '../dyno/dynoSim';
 import { defaultEngine, defaultOperatingPoint } from '../engine/config';
 import { cloneEcu, defaultEcuConfig, ecuEngineData } from '../ecu/config';
-import { defaultRoad, elevationProfile, RoadVehicle, routeLength } from '../dyno/road';
+import { defaultRoad, elevationProfile, RoadVehicle, routeLength, segmentLimit, tractionLimit } from '../dyno/road';
 import { DEFAULT_VEHICLE } from '../dyno/vehicle';
 
 /*
@@ -56,6 +56,45 @@ describe('road vehicle model (without engine)', () => {
   });
 });
 
+describe('tyre grip, corners, gearbox', () => {
+  const G = 9.80665;
+  it('traction with axle-load shift: rear drive gains, front drive loses, all-wheel = μ·m·g', () => {
+    const base = { ...DEFAULT_VEHICLE, mass: 1500, mu: 1.1, drivenAxleShare: 0.5, cgRatio: 0.2 };
+    const stat = 1.1 * 1500 * G * 0.5;
+    expect(tractionLimit({ ...base, drive: 'rwd' })).toBeCloseTo(stat / (1 - 1.1 * 0.2), 6);
+    expect(tractionLimit({ ...base, drive: 'fwd' })).toBeCloseTo(stat / (1 + 1.1 * 0.2), 6);
+    expect(tractionLimit({ ...base, drive: 'awd' })).toBeCloseTo(1.1 * 1500 * G, 6);
+  });
+
+  it('corner speed v = √(μ·g·R), the tighter of radius and limit wins', () => {
+    expect(segmentLimit({ length: 50, grade: 0, vmax: 0, radius: 20 }, 1.2)).toBeCloseTo(Math.sqrt(1.2 * G * 20), 9);
+    expect(segmentLimit({ length: 50, grade: 0, vmax: 30, radius: 200 }, 1.2)).toBeCloseTo(30 / 3.6, 9);
+    expect(segmentLimit({ length: 50, grade: 0, vmax: 0 }, 1.2)).toBe(Infinity);
+  });
+
+  it('braking is limited by the tyre grip μ·g', () => {
+    const veh = { ...DEFAULT_VEHICLE, mu: 0.6, dragC0: 0, dragC1: 0, rollingResistance: 0 };
+    const road = { ...defaultRoad(), cdA: 0, brakeDecel: 12, segments: [{ length: 30, grade: 0, vmax: 0 }, { length: 1e5, grade: 0, vmax: 20 }] };
+    const rv = new RoadVehicle(road, veh, 0.15, 6500, 1.2);
+    expect(rv.brakeDecel).toBeCloseTo(0.6 * G, 9);
+  });
+
+  it('manual gearbox interrupts the traction during a shift, a powershift does not', () => {
+    const veh = { ...DEFAULT_VEHICLE, dragC0: 0, dragC1: 0, rollingResistance: 0 };
+    const dv = (powershift: boolean) => {
+      const road = { ...defaultRoad(), cdA: 0, powershift, segments: [{ length: 1e6, grade: 0, vmax: 0 }] };
+      const rv = new RoadVehicle(road, veh, 0.15, 6500, 1.2);
+      rv.state = 'shift';
+      rv.gear = 3;
+      rv.v = 20;
+      rv.step(1e-3, 200, 5000);
+      return rv.v - 20;
+    };
+    expect(dv(false)).toBeCloseTo(0, 9);
+    expect(dv(true)).toBeGreaterThan(0);
+  });
+});
+
 describe('road simulation on the engine dyno', () => {
   it('standing start, shifts up, brakes for the limit, finishes the lap', { timeout: 600_000 }, () => {
     const cfg = defaultEngine();
@@ -77,6 +116,12 @@ describe('road simulation on the engine dyno', () => {
     const drive = run.filter((k) => s.rpmSet[k] > 0 && Math.abs(s.alpha[k]) < 2000 && s.roadBrake[k] === 0);
     const err = drive.map((k) => Math.abs(s.rpmTrue[k] - s.rpmSet[k]) / s.rpmSet[k]);
     expect(err.reduce((a, b) => a + b, 0) / err.length).toBeLessThan(0.03);
+    // also while braking (overrun): the four-quadrant dyno motors the engine
+    const braking = run.filter((k) => s.roadBrake[k] > 0 && s.rpmSet[k] > 0);
+    expect(braking.length).toBeGreaterThan(0);
+    const errB = braking.map((k) => Math.abs(s.rpmTrue[k] - s.rpmSet[k]) / s.rpmSet[k]);
+    expect(errB.reduce((a, b) => a + b, 0) / errB.length).toBeLessThan(0.08);
+    expect(Math.min(...braking.map((k) => s.torqueMeas[k]))).toBeLessThan(0);
     // braking before the 40 km/h section, the limit is met within it
     expect(Math.max(...run.map((k) => s.roadBrake[k]))).toBe(100);
     const inLimit = run.filter((k) => s.roadPos[k] > 0.18 && s.roadPos[k] < 0.22);
@@ -85,6 +130,17 @@ describe('road simulation on the engine dyno', () => {
     expect(R.vmax).toBeGreaterThan(70);
     expect(R.fuelL100).toBeGreaterThan(3);
     expect(R.fuelL100).toBeLessThan(200);
+  });
+
+  it('fast computation: same lap within 2 % with fewer computed cycles', { timeout: 600_000 }, () => {
+    const cfg = defaultEngine();
+    const exact = runDynoTest(cfg, roadDyno((d) => (d.test.road.calcSpeed = 0)), op);
+    const fast = runDynoTest(cfg, roadDyno((d) => (d.test.road.calcSpeed = 2)), op);
+    expect(fast.aborted).toBe(false);
+    expect(fast.road!.lapTimes[0]).toBeCloseTo(exact.road!.lapTimes[0], 0);
+    expect(Math.abs(fast.road!.lapTimes[0] / exact.road!.lapTimes[0] - 1)).toBeLessThan(0.02);
+    expect(Math.abs(fast.road!.fuelL100 / exact.road!.fuelL100 - 1)).toBeLessThan(0.05);
+    expect(fast.samples.t.length).toBeLessThan(exact.samples.t.length * 0.8);
   });
 
   it('runs only on the engine dyno; endless runs only interactively', () => {

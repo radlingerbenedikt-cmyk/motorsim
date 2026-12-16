@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../../state/store';
-import { defaultRoad, elevationProfile, ROAD_PRESETS, ROAD_VEHICLES, routeLength, type RoadInput, type RoadSegment, type RoadSummary } from '../../physics/dyno/road';
+import { defaultRoad, elevationProfile, ROAD_PRESETS, ROAD_VEHICLES, routeLength, segmentLimit, tractionLimit, type RoadInput, type RoadSegment, type RoadSummary } from '../../physics/dyno/road';
 import type { VehicleInput } from '../../physics/dyno/vehicle';
 import { Tip } from './Tip';
 
@@ -50,7 +50,7 @@ export function ElevationProfile({ road, pos, height = 70 }: { road: RoadInput; 
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ height }} className="block w-full rounded border border-slate-700 bg-slate-900">
       {road.segments.map((s, k) => {
         const a = starts[k];
-        return s.vmax > 0 ? <rect key={k} x={px(a)} y={0} width={Math.max(px(s.length), 1)} height={H} fill="#f59e0b" opacity={0.3} /> : null;
+        return s.vmax > 0 || (s.radius ?? 0) > 0 ? <rect key={k} x={px(a)} y={0} width={Math.max(px(s.length), 1)} height={H} fill="#f59e0b" opacity={0.3} /> : null;
       })}
       <polyline points={`0,${H} ${pts} ${W},${H}`} fill="#334155" stroke="#94a3b8" strokeWidth={1} />
       {pos !== undefined && Number.isFinite(pos) && <line x1={px(pos)} x2={px(pos)} y1={0} y2={H} stroke="#22c55e" strokeWidth={3} vectorEffect="non-scaling-stroke" />}
@@ -80,8 +80,9 @@ export function RoadEditor() {
   return (
     <div className="space-y-2 text-xs text-slate-300" data-testid="road-editor">
       <div className="rounded border border-sky-800/60 bg-sky-950/20 px-2 py-1 text-[11px] text-sky-200">
-        Ein virtuelles Fahrzeug mit Fahrer fährt die Strecke ab, die Wirbelstrombremse lässt den Motor der Fahrzeugdrehzahl folgen (Straßenlastsimulation). Steigung,
-        Luftwiderstand, Anfahren, Schalten und Bremsen wirken als echte Last auf den simulierten Motor – Temperaturen, Verschleiß und Schäden laufen mit.
+        Ein virtuelles Fahrzeug mit Fahrer fährt die Strecke ab. Der Prüfstand arbeitet dabei als Vier-Quadranten-Maschine (bremst und schleppt an) und lässt den
+        Motor der Fahrzeugdrehzahl folgen (Straßenlastsimulation). Steigung, Luftwiderstand, Anfahren, Schalten, Bremsen und Schub wirken als echte Last auf den
+        simulierten Motor – Temperaturen, Verschleiß und Schäden laufen mit.
       </div>
       <label className="flex items-center justify-between gap-2">
         Strecke
@@ -103,6 +104,17 @@ export function RoadEditor() {
         </select>
       </label>
       <ElevationProfile road={R} />
+      <label className="flex items-center justify-between gap-2">
+        <span>
+          Rechengeschwindigkeit
+          <Tip text="Jedes Arbeitsspiel wird mit voller Gasdynamik gerechnet – bei großen Motoren 10–20× langsamer als Echtzeit. „Schnell“/„Sehr schnell“: Bei gleichmäßiger Fahrt (kein Schalten, kein Pedal- oder Bremswechsel) steht ein gerechnetes Arbeitsspiel für mehrere (bis ≈ 50 bzw. 120 ms); Mechanik, Turbolader, Wärme, Verbrauch und Verschleiß laufen entsprechend weiter. Beim Schalten, Bremsen und Lastwechsel wird immer jedes Arbeitsspiel gerechnet." />
+        </span>
+        <select className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5" value={R.calcSpeed ?? 0} onChange={(e) => setR('calcSpeed', Number(e.target.value))} data-testid="road-calc">
+          <option value={0}>Exakt (jedes Arbeitsspiel)</option>
+          <option value={1}>Schnell (≈ 2–3×)</option>
+          <option value={2}>Sehr schnell (≈ 4–6×)</option>
+        </select>
+      </label>
       <Num label="Runden" value={R.laps} min={0} max={1000} step={1} onChange={(v) => setR('laps', Math.round(v))} tip="0 = fahren, bis gestoppt wird oder der Motor aufgibt." />
       <Num
         label="Zeitraffer"
@@ -124,6 +136,8 @@ export function RoadEditor() {
                 <th className="font-normal">Länge m</th>
                 <th className="font-normal">Steig. %</th>
                 <th className="font-normal">V max km/h</th>
+                <th className="font-normal">Radius m</th>
+                <th className="font-normal" title="Kurvengeschwindigkeit aus Radius und Reifenhaftung bzw. Tempolimit">→ km/h</th>
                 <th />
               </tr>
             </thead>
@@ -138,13 +152,14 @@ export function RoadEditor() {
                       ['length', 10, 100000, 10],
                       ['grade', -25, 25, 0.5],
                       ['vmax', 0, 400, 5],
+                      ['radius', 0, 5000, 5],
                     ] as const
                   ).map(([k, lo, hi, st]) => (
                     <td key={k} className="px-0.5">
                       <input
                         type="number"
                         className="w-16 rounded border border-slate-600 bg-slate-800 px-1 py-0.5 text-right"
-                        value={s[k]}
+                        value={s[k] ?? 0}
                         min={lo}
                         max={hi}
                         step={st}
@@ -155,6 +170,7 @@ export function RoadEditor() {
                       />
                     </td>
                   ))}
+                  <td className="px-1 text-slate-400">{Number.isFinite(segmentLimit(s, V.mu)) ? (segmentLimit(s, V.mu) * 3.6).toFixed(0) : '–'}</td>
                   <td>
                     <button
                       className="px-1 text-rose-300"
@@ -183,7 +199,7 @@ export function RoadEditor() {
           >
             + Abschnitt
           </button>
-          <div className="mt-1 text-[10px] text-slate-400">V max 0 = kein Limit (Vollgas). Ein Limit steht für eine Kurve oder ein Tempolimit: der Fahrer bremst rechtzeitig davor.</div>
+          <div className="mt-1 text-[10px] text-slate-400">V max 0 = kein Limit (Vollgas), z. B. für ein Tempolimit. Radius &gt; 0 = Kurve: Die Kurvengeschwindigkeit folgt aus √(μ·g·R) mit der Reifenhaftung des Fahrzeugs. Der Fahrer bremst rechtzeitig davor, rollt mit Teilgas durch die Kurve und gibt am Ausgang progressiv Gas.</div>
         </div>
       </details>
       <details className="rounded border border-slate-700" open>
@@ -192,8 +208,18 @@ export function RoadEditor() {
           <Num label="Gaspedal max." value={R.pedalMax} min={5} max={100} step={5} unit="%" onChange={(v) => setR('pedalMax', v)} tip="100 % = durchballern. Weniger = zurückhaltender Fahrer." />
           <Num label="Schaltdrehzahl" value={R.shiftRpm} min={0} max={20000} step={100} unit="1/min" onChange={(v) => setR('shiftRpm', v)} tip="0 = automatisch knapp unter der Nenndrehzahlgrenze (bzw. unter dem Begrenzer der ECU)." />
           <Num label="Anfahrdrehzahl" value={R.launchRpm} min={0} max={15000} step={100} unit="1/min" onChange={(v) => setR('launchRpm', v)} tip="Die Kupplung schleift bei dieser Drehzahl, bis das Fahrzeug im 1. Gang mitzieht. 0 = automatisch." />
-          <Num label="Schaltzeit" value={R.shiftTime} min={0.05} max={2} step={0.05} unit="s" onChange={(v) => setR('shiftTime', v)} tip="Zugkraftunterbrechung: Kupplung offen, Gas weg (hochschalten) bzw. Zwischengas (runterschalten)." />
-          <Num label="Bremsverzögerung" value={R.brakeDecel} min={1} max={30} step={0.5} unit="m/s²" onChange={(v) => setR('brakeDecel', v)} tip="Normalfahrer ≈ 3–5, sportlich ≈ 8–10, Rennwagen mit Abtrieb bis ≈ 30." />
+          <label className="flex items-center justify-between gap-2 py-0.5">
+            <span>
+              Getriebe
+              <Tip text="Handschaltung/sequenziell: Kupplung offen, Gas weg beim Hochschalten, Zwischengas beim Runterschalten (Zugkraftunterbrechung). Doppelkupplung/Automatik: Lastschaltung – das Moment geht ohne Unterbrechung auf den neuen Gang über, das Gas bleibt stehen." />
+            </span>
+            <select className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5" value={R.powershift ? 1 : 0} onChange={(e) => setR('powershift', e.target.value === '1')} data-testid="road-gearbox">
+              <option value={0}>Handschaltung / sequenziell</option>
+              <option value={1}>Doppelkupplung / Automatik</option>
+            </select>
+          </label>
+          <Num label="Schaltzeit" value={R.shiftTime} min={0.02} max={2} step={0.01} unit="s" onChange={(v) => setR('shiftTime', v)} tip="Dauer des Gangwechsels. Hand ≈ 0,3–0,6 s, sequenziell ≈ 0,05 s, Doppelkupplung ≈ 0,1–0,2 s, Wandlerautomatik ≈ 0,2–0,4 s." />
+          <Num label="Bremsverzögerung" value={R.brakeDecel} min={1} max={30} step={0.5} unit="m/s²" onChange={(v) => setR('brakeDecel', v)} tip="Wunsch des Fahrers; begrenzt durch die Reifenhaftung μ·g. Normalfahrer ≈ 3–5, sportlich ≈ 9–11, Rennwagen mit Abtrieb bis ≈ 30." />
         </div>
       </details>
       <details className="rounded border border-slate-700" open>
@@ -211,7 +237,7 @@ export function RoadEditor() {
                   dyno: {
                     ...dyno,
                     vehicle: { ...dyno.vehicle, ...pr.vehicle, gears: [...(pr.vehicle.gears ?? dyno.vehicle.gears)], name: pr.name, gear: 1 },
-                    test: { ...dyno.test, road: { ...clone(R), cdA: pr.cdA } },
+                    test: { ...dyno.test, road: { ...clone(R), cdA: pr.cdA, ...pr.road } },
                   },
                 });
               }}
@@ -245,8 +271,25 @@ export function RoadEditor() {
           <Num label="c_w · A" value={R.cdA} min={0.2} max={3} step={0.01} unit="m²" onChange={(v) => setR('cdA', v)} tip="Luftwiderstandsfläche: Pkw ≈ 0,6–0,75 m², Formelwagen ≈ 1–1,4 m²." />
           <Num label="Reibwert Reifen μ" value={V.mu} min={0.3} max={2.5} step={0.05} onChange={(v) => setV({ mu: v })} tip="Begrenzt die Zugkraft: F ≤ μ·m·g·Achslastanteil (Wheelspin beim Anfahren)." />
           <Num label="Achslast Antriebsachse" value={Math.round(V.drivenAxleShare * 100)} min={30} max={100} step={1} unit="%" onChange={(v) => setV({ drivenAxleShare: v / 100 })} />
+          <label className="flex items-center justify-between gap-2 py-0.5">
+            <span>
+              Antrieb
+              <Tip text="Beim Beschleunigen verlagert sich Last auf die Hinterachse: Heckantrieb gewinnt Zugkraft, Frontantrieb verliert sie (F ≤ μ·m·g·ψ / (1 ∓ μ·h/l))." />
+            </span>
+            <select
+              className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5"
+              value={V.drive ?? (V.drivenAxleShare >= 0.99 ? 'awd' : 'fwd')}
+              onChange={(e) => setV({ drive: e.target.value as 'fwd' | 'rwd' | 'awd', ...(e.target.value === 'awd' ? { drivenAxleShare: 1 } : {}) })}
+            >
+              <option value="fwd">Front</option>
+              <option value="rwd">Heck</option>
+              <option value="awd">Allrad</option>
+            </select>
+          </label>
+          <Num label="Schwerpunkthöhe / Radstand" value={V.cgRatio ?? 0.2} min={0.05} max={0.4} step={0.01} onChange={(v) => setV({ cgRatio: v })} tip="h/l: Pkw ≈ 0,18–0,22, Sportwagen ≈ 0,16–0,19, Formelwagen ≈ 0,1." />
           <Num label="Rollwiderstand" value={V.rollingResistance} min={0.005} max={0.03} step={0.001} onChange={(v) => setV({ rollingResistance: v })} />
           <div className="text-[10px] text-slate-400">
+            Max. Zugkraft {(tractionLimit(V) / 1000).toFixed(1)} kN = {(tractionLimit(V) / V.mass).toFixed(1)} m/s² ·
             Höchster Gang: {((1000 / (V.gears[V.gears.length - 1] * V.finalDrive)) * ((2 * Math.PI) / 60) * V.wheelRadius * 3.6).toFixed(1)} km/h je 1000 1/min
           </div>
         </div>
@@ -302,7 +345,7 @@ export function RoadLive() {
 const mmss = (s: number) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}` : '–');
 
 /** result of a road / track run: lap times, mileage, consumption, acceleration */
-export function RoadResult({ r }: { r: RoadSummary }) {
+export function RoadResult({ r, wall }: { r: RoadSummary; wall?: number }) {
   const f = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '–');
   const best = r.lapTimes.length ? Math.min(...r.lapTimes) : NaN;
   const rows: [string, React.ReactNode][] = [
@@ -317,6 +360,8 @@ export function RoadResult({ r }: { r: RoadSummary }) {
     ['Beschleunigung', `0–100 km/h ${f(r.t100, 2)} s · 0–200 km/h ${f(r.t200, 2)} s · Viertelmeile ${f(r.quarterMile, 2)} s bei ${f(r.quarterMileSpeed, 0)} km/h`],
     ['Verbrauch', `${f(r.fuelL100, 1)} l/100 km · Volllastanteil ${f(r.fullLoadShare * 100, 0)} % · ${r.shifts} Schaltvorgänge`],
   ];
+  if (wall !== undefined && Number.isFinite(wall) && r.time > 0)
+    rows.push(['Rechenzeit', `Fahrzeit ${mmss(r.time)} (simuliert) · Rechenzeit ${mmss(wall)} · ${f(wall / r.time, 1)}× Echtzeit`]);
   return (
     <div className="space-y-1 text-xs" data-testid="road-result">
       <table className="w-full">

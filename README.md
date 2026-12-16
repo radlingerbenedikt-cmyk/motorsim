@@ -290,18 +290,40 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     den Drehzahlregler ein. Nur Zylinderzahl und Bauart (Viertakt/Zweitakt/Wankel) brauchen eine neue
     Messung; ein Hinweis sagt das.
 - **Streckenfahrt** (Prüfmodus, `src/physics/dyno/road.ts`): ein virtuelles Fahrzeug mit Fahrer fährt eine
-  Strecke ab; die Wirbelstrombremse lässt den simulierten Motor der Fahrzeugdrehzahl folgen
-  (Straßenlastsimulation nach dem Drehzahlfolge-Verfahren, nur Motorprüfstand).
+  Strecke ab; der Prüfstand lässt den simulierten Motor der Fahrzeugdrehzahl folgen (Straßenlastsimulation
+  nach dem Drehzahlfolge-Verfahren, nur Motorprüfstand).
+  - Prüfstand: In diesem Modus arbeitet die Belastungsmaschine als **Vier-Quadranten-Asynchronmaschine** (wie
+    reale dynamische Prüfstände): Sie bremst und schleppt den Motor auch an – im Schubbetrieb, beim Bremsen
+    und beim Runterschalten mit Zwischengas folgt die Motordrehzahl dem Fahrzeug. Das Motormoment des
+    laufenden Arbeitsspiels geht als Vorsteuerung in den Drehzahlregler ein (Lastsprünge ohne Nachlauf).
   - Fahrwiderstände: Luft ½ρ·c_w·A·v², Rollwiderstand f·m·g·cos α, Steigung m·g·sin α, Getriebeschlepp;
     Antrieb c·i·M/r mit Getriebewirkungsgrad und reduzierter Masse (Räder, Antriebsstrang, Motor im
-    jeweiligen Gang); Zugkraftgrenze μ·m·g·Achslastanteil.
-  - Fahrer: Gaspedal bis zum eingestellten Maximum („durchballern“), rechtzeitig Bremsen vor Kurven und
-    Tempolimits (v² − v_lim² = 2·a·s), Limit halten mit PI-Regler, Hochschalten an der Schaltdrehzahl,
-    Runterschalten beim Bremsen mit Zwischengas, Anfahren aus dem Stand mit schleifender Kupplung.
-  - Strecken: Rundkurs (4,9 km, Haarnadel, Steilstück, Gefälle), Passstraße (10 km mit 8 %), Autobahn
-    Vollgas (Gang für Gang bis V_max, dann Dauervollgas), Landstraße, Beschleunigung. Abschnitte (Länge,
-    Steigung, V_max) sind frei editierbar; das Höhenprofil zeigt die Position live.
-  - Fahrzeuge: Kompaktwagen, Sportcoupé, Reiselimousine, Formelwagen (geschätzte Werte, ohne Abtrieb).
+    jeweiligen Gang).
+  - Reifen: Zugkraft mit dynamischer Achslastverlagerung F ≤ μ·m·g·ψ / (1 ∓ μ·h/l) (Heckantrieb gewinnt,
+    Frontantrieb verliert, Allrad μ·m·g), Bremsverzögerung höchstens μ·g, Kurvengeschwindigkeit aus dem
+    Kurvenradius v = √(μ·g·R) – ein Fahrzeug mit mehr Haftung fährt schneller durch dieselbe Kurve.
+  - Fahrer: Vollgas bis zum eingestellten Maximum, rechtzeitig hart Bremsen vor Kurven und Tempolimits
+    (v² − v_lim² = 2·a·s), dabei Schub und Runterschalten Gang für Gang, mit Teilgas durch die Kurve
+    (PI-Regler auf die Kurvengeschwindigkeit), am Kurvenausgang progressiv Gas (≤ 2,5 /s), dann wieder Gang
+    für Gang hoch. Anfahren aus dem Stand mit schleifender Kupplung.
+  - Getriebe: Handschaltung/sequenziell mit Zugkraftunterbrechung (Kupplung offen, Gas weg, Zwischengas)
+    oder Doppelkupplung/Automatik als Lastschaltung (das Moment geht ohne Unterbrechung auf den neuen Gang
+    über).
+  - Strecken: **Grand-Prix-Kurs** (5,5 km, 12 Kurven von der 15-m-Spitzkehre bis zum 250-m-Bogen, Bergauf
+    und Bergab – ständige Lastwechsel), Rundkurs einfach, Passstraße (10 km mit 8 %), Autobahn Vollgas,
+    Landstraße, Beschleunigung. Abschnitte (Länge, Steigung, Tempolimit, Kurvenradius) sind frei
+    editierbar; die Tabelle zeigt die Kurvengeschwindigkeit für das gewählte Fahrzeug.
+  - Fahrzeuge mit Masse inkl. Fahrer, Antrieb, Schwerpunkt und Getriebe: Kompaktwagen (Front, 6-Gang Hand,
+    1250 kg), Sportcoupé (Heck, 7-Gang-DKG, 1600 kg), Reiselimousine (Allrad, 8-Gang-Automatik, 1850 kg),
+    Formelwagen (Heck, sequenziell, 620 kg, ohne Abtrieb). Geschätzte Werte.
+  - Plausibilität: N55 aus dem M2 (Vorlage) im Sportcoupé: 0–100 km/h 4,7 s, 0–200 km/h 14,0 s,
+    Viertelmeile 12,7 s bei 190 km/h (Werksangaben/Messungen M2 DKG: ≈ 4,3 s, ≈ 14,5 s, ≈ 12,6 s).
+  - **Rechengeschwindigkeit**: Jedes Arbeitsspiel wird mit voller Gasdynamik gerechnet; bei großen Motoren
+    ist das 10–20× langsamer als Echtzeit. Mit „Schnell“/„Sehr schnell“ steht bei gleichmäßiger Fahrt ein
+    gerechnetes Arbeitsspiel für mehrere (bis ≈ 50/120 ms): Mechanik, Turbolader-Drehzahl,
+    Ladeluftkühler, Wärme, Verbrauch und Verschleiß laufen für die ganze Zeit weiter. Beim Anfahren,
+    Schalten, Bremsen und bei Pedalwechseln wird jedes Arbeitsspiel gerechnet. Beispiel M2 auf 1 km:
+    Rechenzeit 422 s → 143 s, Zeiten auf 0,6 % gleich. Die Statuszeile zeigt Fahrzeit und Rechenfaktor.
   - Mit **Zeitraffer** altern Temperaturen und Bauteile k-mal schneller; der Kilometerzähler zählt die
     Belastungs-Kilometer. So zeigt „Autobahn Vollgas“ mit Schadensmodell, wie viele Kilometer Volllast der
     Motor hält – der Lauf endet beim Motorschaden.
@@ -389,9 +411,10 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
   3-Fache der Echtzeit, ein V8 etwa das 7-Fache (Sim-Faktor wird angezeigt). Ein Prüfstandslauf von 10 s
   Simulationszeit dauert also etwa 30 s. Eine Portierung des Gasnetz-Kerns nach Rust/WASM ist für die
   Desktop-Version (Tauri) vorgesehen.
-- Streckenfahrt: Längsdynamik ohne Abtrieb, Kurven nur als Geschwindigkeitslimit (keine Querdynamik), kein
-  Kupplungsverschleiß; die Mechanik läuft in Echtzeit mit dem Sim-Faktor des Motors – eine Runde Rundkurs dauert
-  deshalb einige Minuten Rechenzeit, der Zeitraffer beschleunigt nur Temperaturen und Verschleiß.
+- Streckenfahrt: Längsdynamik ohne Abtrieb; Kurven über die Kurvengeschwindigkeit √(μ·g·R), ohne Querdynamik
+  (kein kombinierter Schlupf beim Bremsen in die Kurve, keine Reifentemperatur), kein Kupplungsverschleiß. Die
+  Mechanik läuft mit dem Sim-Faktor des Motors – eine Runde Grand-Prix-Kurs dauert auch mit „Sehr schnell“
+  einige Minuten Rechenzeit; der Zeitraffer beschleunigt nur Temperaturen und Verschleiß.
 - Prüfstand: Innerhalb eines Arbeitsspiels ist die Drehzahl konstant (Drehschwingungen und Zwei-Massen-Schwungrad
   werden nicht in die Wellendynamik zurückgeführt). Die Bremse ist ein Modell erster Ordnung; Wirbelstrom-Wärme
   und Kühlwasser der Bremse werden nicht gerechnet.

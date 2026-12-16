@@ -1131,7 +1131,7 @@ export function DynoView() {
               </button>
             </div>
             {report && <ReportDialog onClose={() => setReport(false)} />}
-            {dynoResult.road && <RoadResult r={dynoResult.road} />}
+            {dynoResult.road && <RoadResult r={dynoResult.road} wall={dynoResult.wallSeconds} />}
             {dynoResult.mode !== 'mapgrid' && dynoResult.mode !== 'road' && <ResultTable r={dynoResult} />}
             <GridTable r={dynoResult} />
             <MaxTable r={dynoResult} />

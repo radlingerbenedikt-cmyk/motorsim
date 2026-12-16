@@ -583,6 +583,8 @@ export class DynoSim {
   private message = '';
   private wallStart = 0;
   private wallUsed = 0;
+  /** cycles represented by the last computed cycle (road simulation, fast computation) */
+  cycleMul = 1;
   private energy = { engine: 0, losses: 0, brake: 0, ke0: 0 };
   Je: number;
   Vd: number;
@@ -698,6 +700,8 @@ export class DynoSim {
     this.frr = rollingResistanceOnRoller(v, dyno.roller.radius);
     this.brakeP = dyno.type === 'chassis' ? dyno.rollerBrake : dyno.brake;
     this.brake = new EddyBrake(this.brakeP);
+    // road-load simulation needs a four-quadrant AC dyno (overrun, rev-matching)
+    this.brake.motoring = dyno.type !== 'chassis' && dyno.test.mode === 'road';
     this.ctrl = new SpeedController(dyno.controller, this.inertiaAtShaft(), this.brakeP.tau);
     this.thermal = new ThermalModel(dyno.thermal);
     this.samples = Object.fromEntries(DYNO_CHANNELS.map((c) => [c.key, [] as number[]])) as unknown as Record<DynoChannel, number[]>;
@@ -1070,7 +1074,7 @@ export class DynoSim {
       const st = rv.state === 'launch' ? 'Anfahren' : rv.state === 'shift' ? 'Schalten' : rv.brake > 0 ? 'Bremsen' : `${Math.round(rv.pedal * 100)} % Gas`;
       return {
         fraction: R.laps > 0 ? Math.min((rv.lap + lapF) / R.laps, 1) : 0,
-        text: `${R.name}: Runde ${rv.lap + 1}${R.laps > 0 ? `/${R.laps}` : ''} · ${seg.name ?? ''} ${seg.grade ? `${seg.grade > 0 ? '+' : ''}${seg.grade} %` : ''} · ${(rv.v * 3.6).toFixed(0)} km/h · ${rv.gear}. Gang · ${st} · ${km.toFixed(km < 10 ? 2 : 0)} km${this.timeLapse > 1 ? ` (Zeitraffer ${this.timeLapse}×)` : ''}`,
+        text: `${R.name}: Runde ${rv.lap + 1}${R.laps > 0 ? `/${R.laps}` : ''} · ${seg.name ?? ''} ${seg.grade ? `${seg.grade > 0 ? '+' : ''}${seg.grade} %` : ''} · ${(rv.v * 3.6).toFixed(0)} km/h · ${rv.gear}. Gang · ${st} · ${km.toFixed(km < 10 ? 2 : 0)} km${this.timeLapse > 1 ? ` (Zeitraffer ${this.timeLapse}×)` : ''} · Fahrzeit ${Math.floor(rv.time / 60)}:${(rv.time % 60).toFixed(1).padStart(4, '0')}${this.realtimeFactor() > 1.05 ? ` (Rechnung ${this.realtimeFactor().toFixed(0)}× langsamer als Echtzeit)` : ''}`,
       };
     }
     if (T.mode === 'loadstep') return { fraction: Math.min(this.tPhase / Math.max(T.stepTime + T.stepHold, 1e-3), 1), text: this.tPhase < T.stepTime ? 'vor dem Sprung' : 'nach dem Sprung' };
@@ -1083,6 +1087,11 @@ export class DynoSim {
     }
     const f = (rpm - T.startRpm) / Math.max(T.endRpm - T.startRpm, 1);
     return { fraction: share * Math.min(Math.max(f, 0), 1), text: `${rpm.toFixed(0)} 1/min` };
+  }
+
+  /** computing time per simulated second (> 1: slower than real time) */
+  realtimeFactor(): number {
+    return this.t > 0.5 ? this.wallUsed / 1000 / this.t : 0;
   }
 
   /** brings the engine to the start speed (periodic steady state, brake holds speed) */
@@ -1382,15 +1391,25 @@ export class DynoSim {
     this.fricF = hydroFrictionFactor(this.cfg.limits ?? DEFAULT_LIMITS, this.thermal.s.To);
     this.sim.setFrictionHydroFactor(this.fricF);
     this.sim.setOperatingPoint(this.engineOp(rpmE));
+    // road simulation, fast computation: in steady driving one computed cycle stands for
+    // kMul cycles (mechanics, turbo, heat, fuel and wear integrate kMul·T_cycle)
+    let kMul = 1;
+    if (this.road && this.phase === 'run' && this.road.steady) {
+      const win = [0, 0.05, 0.12][d.test.road.calcSpeed ?? 0] ?? 0;
+      const Tc = (2 * Math.PI * this.rpc) / Math.max(this.engineOmega(), 1);
+      kMul = Math.min(Math.max(Math.floor(win / Tc), 1), 8);
+    }
+    this.cycleMul = kMul;
+    this.sim.setCycleMultiple(kMul);
     const r = this.sim.runCycle(false);
     this.last = r;
-    this.benchKnockStep(r, (60 * this.rpc) / Math.max(rpmE, 50));
+    this.benchKnockStep(r, (kMul * 60 * this.rpc) / Math.max(rpmE, 50));
     // damage: component loads of this cycle; leaks/seized rotors act from the next cycle on
     const dm = this.damage;
     if (dm && !this.starterOn) {
       const nFail = dm.s.failures.length;
       const turboMax = r.boost ? r.boost.turbos.map((u) => u.rpmMax) : [];
-      dm.update(r, rpmE, ((60 * this.rpc) / Math.max(rpmE, 50)) * this.timeLapse, this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
+      dm.update(r, rpmE, ((kMul * 60 * this.rpc) / Math.max(rpmE, 50)) * this.timeLapse, this.t, this.thermal.s.To, this.thermal.s.Tc, turboMax);
       if (dm.s.failures.length > nFail) this.sim.applyDamage(dm.s.leaks, dm.s.turboSeized);
       if (dm.s.dead) {
         const f = dm.s.failures[dm.s.failures.length - 1];
@@ -1404,11 +1423,12 @@ export class DynoSim {
     const Te = r.torque + Tst;
     this.curTe = r.torque;
     if (!this.play.boost && !this.playBoost && r.boost) this.boostRef = r.pPlenumMean - this.op.ambient.p;
-    if (this.road && this.phase === 'run') this.road.fuelKg += r.mFuel;
-    const Dt = (2 * Math.PI * this.rpc) / Math.max(this.engineOmega(), 1);
+    const roadFuel = !!this.road && this.phase === 'run';
+    const Dt = (kMul * 2 * Math.PI * this.rpc) / Math.max(this.engineOmega(), 1);
     this.lastDt = Dt;
     const nSub = Math.max(Math.ceil(Dt / 0.001), 4);
     const h = Dt / nSub;
+    const nOne = Math.ceil(nSub / kMul);
     let sumTlc = 0;
     let sumTem = 0;
     let sumFx = 0;
@@ -1416,6 +1436,7 @@ export class DynoSim {
     const t0 = this.t;
     const Tmax = this.brakeP.Tsat;
     let done = 0;
+    let angle = 0;
     for (let k = 0; k < nSub; k++) {
       this.updateSchedule(h);
       if (this.phase === 'done' || this.phase === 'coast') {
@@ -1423,7 +1444,7 @@ export class DynoSim {
         // the run ended inside this cycle
         break;
       }
-      const uCmd = this.speedControl ? this.brake.command(this.ctrl.update(this.omegaSet, this.omega, this.alphaSet, Tmax, h), this.omega) : 0;
+      const uCmd = this.speedControl ? this.brake.command(this.ctrl.update(this.omegaSet, this.omega, this.alphaSet, Tmax, h, this.brake.motoring ? -Tmax : 0, this.brake.motoring ? Te : 0), this.omega) : 0;
       const Tem = this.brake.step(uCmd, this.omega, h);
       const Tdrag = brakeDrag(this.brakeP, this.omega);
       let alpha: number;
@@ -1437,11 +1458,18 @@ export class DynoSim {
       }
       sumTlc += Tem + Tdrag;
       sumTem += Tem;
+      angle += this.omega * h;
       this.omega += alpha * h;
       this.t += h;
       done++;
+      // cycle multiple: the window ends as soon as the driver shifts, brakes or moves the
+      // pedal (after at least one cycle) – the next cycle is computed at the new state
+      if (kMul > 1 && done >= nOne && this.road && !this.road.steady) break;
     }
     const n = Math.max(done, 1);
+    // road simulation: fuel of the cycles actually turned (crank angle; with a cycle
+    // multiple the engine speed changes within the window)
+    if (roadFuel && this.road) this.road.fuelKg += (r.mFuel * angle) / (2 * Math.PI * this.rpc);
     const alphaMean = this.t > t0 ? (this.omega - om0) / (this.t - t0) : 0;
     const Tlc = sumTlc / n;
     let Tmeas: number;
@@ -1459,7 +1487,7 @@ export class DynoSim {
     const air = this.chassis ? { kind: 'vehicle' as const, airSpeed: this.omega * d.roller.radius, Tamb: this.op.ambient.T } : { kind: 'dyno' as const };
     // time lapse: the thermal masses integrate k·Dt in sub-steps of ≤ 1 s (explicit Euler,
     // shortest time constant ≈ 10 s)
-    const DtTh = Dt * this.timeLapse;
+    const DtTh = (kMul > 1 ? this.t - t0 : Dt) * this.timeLapse;
     const nTh = Math.max(Math.ceil(DtTh / 1), 1);
     for (let k = 0; k < nTh; k++) this.thermal.step(DtTh / nTh, qWall, pFric, air);
     return this.record(r, { Tlc, Tmeas, alpha: alphaMean, Tem: sumTem / n, Fx, lossP: NaN });

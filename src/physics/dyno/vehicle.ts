@@ -59,8 +59,12 @@ export interface VehicleInput {
   rollingResistance: number;
   /** normalised longitudinal slip stiffness C_x [1/unit slip] */
   slipStiffness: number;
-  /** friction coefficient tyre–roller [-] */
+  /** friction coefficient tyre–roller [-] (road simulation: tyre–road) */
   mu: number;
+  /** driven axle (road simulation: dynamic axle load shift); default from drivenAxleShare */
+  drive?: 'fwd' | 'rwd' | 'awd';
+  /** centre-of-gravity height / wheelbase [-] (road simulation, axle load shift), default 0.2 */
+  cgRatio?: number;
 }
 
 /** example front-wheel-drive compact car with a 2.0-l engine (estimated values) */

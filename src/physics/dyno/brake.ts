@@ -87,24 +87,37 @@ export function brakeDrag(b: EddyBrakeInput, omega: number): number {
 }
 
 export class EddyBrake {
-  /** effective excitation 0…1 (after field lag) */
+  /** effective excitation 0…1 (after field lag); −1…1 for the four-quadrant machine */
   u = 0;
   readonly p: EddyBrakeInput;
+  /**
+   * four-quadrant AC machine (road-load simulation, Martyr & Plint ch. 10): brakes and
+   * motors with full torque from standstill up to the power limit, torque response
+   * ≈ 10 ms. The eddy-current brake (false) only absorbs.
+   */
+  motoring = false;
   constructor(p: EddyBrakeInput) {
     this.p = p;
   }
 
+  private capacity(omega: number): number {
+    if (!this.motoring) return brakeCapacity(this.p, omega);
+    const w = Math.max(Math.abs(omega), 1e-6);
+    return Math.min(this.p.Tsat, this.p.Pmax / w);
+  }
+
   /** advances the field lag and returns the electromagnetic torque [Nm] */
   step(uCmd: number, omega: number, dt: number): number {
-    const c = Math.min(Math.max(uCmd, 0), 1);
+    const c = Math.min(Math.max(uCmd, this.motoring ? -1 : 0), 1);
+    const tau = this.motoring ? Math.min(this.p.tau, 0.01) : this.p.tau;
     // exact solution of the first-order lag over dt
-    this.u = c + (this.u - c) * Math.exp(-dt / Math.max(this.p.tau, 1e-4));
-    return this.u * brakeCapacity(this.p, omega);
+    this.u = c + (this.u - c) * Math.exp(-dt / Math.max(tau, 1e-4));
+    return this.u * this.capacity(omega);
   }
 
   /** excitation needed for a torque command (saturated) */
   command(Tcmd: number, omega: number): number {
-    const cap = brakeCapacity(this.p, omega);
-    return cap > 1e-9 ? Tcmd / cap : 1;
+    const cap = this.capacity(omega);
+    return cap > 1e-9 ? Tcmd / cap : Math.sign(Tcmd) || 1;
   }
 }

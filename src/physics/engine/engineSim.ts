@@ -837,6 +837,11 @@ export class EngineSim {
   /** per-cylinder spark offset on the operating-point spark without ECU control [°KW] (test-bench knock control) */
   private sparkTrim: number[] | null = null;
 
+  /** cycle multiple for the slow states of the charging system (boost/system.ts) */
+  setCycleMultiple(k: number) {
+    if (this.boost) this.boost.cycleMultiple = Math.max(1, Math.round(k));
+  }
+
   setSparkTrim(t: number[] | null) {
     this.sparkTrim = t ? [...t] : null;
   }

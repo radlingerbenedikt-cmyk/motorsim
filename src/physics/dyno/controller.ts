@@ -53,15 +53,21 @@ export class SpeedController {
   /**
    * @returns brake torque command [Nm], limited to [0, Tmax]
    */
-  update(omegaSet: number, omega: number, alphaSet: number, Tmax: number, dt: number): number {
+  /**
+   * @param Tmin lowest torque command (0: brake only; < 0: four-quadrant machine can motor)
+   * @param Tff  feed-forward of the load torque (road simulation: engine torque of the
+   *             running cycle), so the integrator does not have to follow load steps
+   */
+  update(omegaSet: number, omega: number, alphaSet: number, Tmax: number, dt: number, Tmin = 0, Tff = 0): number {
     const e = omegaSet - omega;
-    const ff = -this.J * alphaSet;
+    // feed-forward: inertia torque of the set acceleration (+ known load torque Tff)
+    const ff = Tff - this.J * alphaSet;
     const raw = ff - this.kp * e - this.ki * (this.integral + e * dt);
     // conditional integration: freeze the integrator while saturated in the direction of e
-    const satLow = raw <= 0 && e > 0;
+    const satLow = raw <= Tmin && e > 0;
     const satHigh = raw >= Tmax && e < 0;
     if (!satLow && !satHigh) this.integral += e * dt;
     const out = ff - this.kp * e - this.ki * this.integral;
-    return Math.min(Math.max(out, 0), Tmax);
+    return Math.min(Math.max(out, Tmin), Tmax);
   }
 }

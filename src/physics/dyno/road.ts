@@ -14,14 +14,25 @@
  * T_e is the effective engine torque of the cycle at constant speed; the engine inertia
  * is therefore part of m_red (rotating-mass factor of the gear).
  *
+ * Tyre grip (Mitschke & Wallentowitz ch. 3, Milliken & Milliken "Race Car Vehicle
+ * Dynamics" ch. 2): traction with dynamic axle-load shift, for rear-wheel drive
+ *   F_x ≤ μ·m·g·ψ / (1 − μ·h/l)   (front-wheel drive: 1 + μ·h/l, all-wheel drive: μ·m·g),
+ * braking on all wheels a ≤ min(a_driver, μ·g), corner speed from the radius
+ *   v_corner = √(μ·g·R)   (no downforce; the lateral grip equals μ).
+ *
  * Driver: full pedal (or the set maximum) unless a speed limit (corner, speed limit)
- * lies ahead: braking with the set deceleration so the limit is met at the start of
- * the segment (v² − v_lim² = 2·a·s), then holding the limit with a PI speed controller.
+ * lies ahead: braking so the limit is met at the start of the segment
+ * (v² − v_lim² = 2·a·s), lift-off/overrun while braking, holding the limit through the
+ * corner with a PI speed controller (part load), progressive throttle at the corner
+ * exit (pedal rate ≤ 2.5 /s), then flat out again.
  * Gear shifts: up at the shift speed, down while braking (or when the speed sinks too
- * far) as soon as the lower gear stays below 85 % of the shift speed; during the shift
- * the clutch is open (no drive force) and the engine is brought to the speed of the new
- * gear (rev-matching blip on downshifts). Standing start: the clutch slips at the launch
- * speed and passes the engine torque on until the vehicle has reached that speed.
+ * far) as soon as the lower gear stays below 78 % of the shift speed. Manual gearbox:
+ * the clutch is open during the shift (no drive force, off the pedal), rev-matching blip
+ * on downshifts. Powershift (dual-clutch, automatic): the torque is handed over to the
+ * new gear without interruption – the pedal stays, the engine torque drives through the
+ * slipping clutch of the new gear while the engine is pulled to its new speed.
+ * Standing start: the clutch slips at the launch speed and passes the engine torque on
+ * until the vehicle has reached that speed.
  *
  * Time lapse k (as in the endurance program): temperatures and component loads age
  * k times faster than the mechanics, so the odometer counts k·distance as equivalent
@@ -36,6 +47,8 @@ export interface RoadSegment {
   grade: number;
   /** speed limit at this segment (corner, limit) [km/h], 0 = none */
   vmax: number;
+  /** corner radius [m] (0/none: straight); the corner speed follows from the tyre grip */
+  radius?: number;
   /** name shown in the progress (optional) */
   name?: string;
 }
@@ -60,14 +73,57 @@ export interface RoadInput {
   shiftTime: number;
   /** time lapse of temperatures and wear (≥ 1) */
   timeLapse: number;
+  /** powershift gearbox (dual-clutch / automatic): shifts without traction interruption */
+  powershift?: boolean;
+  /**
+   * computation speed: 0 = every engine cycle computed, 1 = fast, 2 = very fast. In
+   * steady driving (no shift, no pedal or brake change) one computed cycle stands for
+   * several cycles up to ≈ 50 / 120 ms (mechanics, turbo, heat and fuel scaled).
+   */
+  calcSpeed?: number;
 }
 
 const seg = (length: number, grade: number, vmax: number, name?: string): RoadSegment => ({ length, grade, vmax, name });
+/** corner of radius R [m] */
+const crn = (length: number, grade: number, radius: number, name: string): RoadSegment => ({ length, grade, vmax: 0, radius, name });
 
 export const ROAD_PRESETS: { id: string; name: string; text: string; road: Omit<RoadInput, 'cdA' | 'shiftRpm' | 'launchRpm' | 'shiftTime' | 'brakeDecel' | 'pedalMax'> }[] = [
   {
+    id: 'gp',
+    name: 'Grand-Prix-Kurs (5,5 km, 12 Kurven)',
+    text: 'Fiktive Rennstrecke: Haarnadeln, Schikanen, schnelle Bögen, Bergauf- und Bergab-Passagen. Vollgas, hart bremsen, runterschalten, Teillast durch die Kurve, wieder Gang für Gang hoch – ständige Lastwechsel. Kurvengeschwindigkeit aus Radius und Reifenhaftung.',
+    road: {
+      name: 'Grand-Prix-Kurs',
+      laps: 3,
+      timeLapse: 1,
+      segments: [
+        seg(950, 1, 0, 'Start-Ziel-Gerade'),
+        crn(60, 0, 18, 'T1 Haarnadel'),
+        seg(280, 1, 0, 'Gerade'),
+        crn(90, 0, 45, 'T2 Links'),
+        crn(110, 0, 60, 'T3 Rechts'),
+        seg(420, 3, 0, 'Bergauf'),
+        crn(150, 0, 120, 'T4 Kuppe'),
+        seg(250, 2, 0, 'Gerade bergauf'),
+        crn(50, 0, 15, 'T5 Spitzkehre'),
+        seg(600, -4, 0, 'Gefälle'),
+        crn(220, 0, 250, 'T6 schnelle Links'),
+        seg(300, -2, 0, 'Gerade bergab'),
+        crn(80, 0, 25, 'T7 Schikane'),
+        seg(350, 0, 0, 'Gerade'),
+        crn(120, 0, 70, 'T8 Links'),
+        crn(90, 0, 40, 'T9 Rechts'),
+        seg(700, -1, 0, 'Gegengerade'),
+        crn(60, 0, 20, 'T10 Bremsschikane'),
+        seg(250, 2, 0, 'Gerade'),
+        crn(140, 0, 90, 'T11 Zielkurve'),
+        seg(200, 1, 0, 'Auslauf Start-Ziel'),
+      ],
+    },
+  },
+  {
     id: 'track',
-    name: 'Rundkurs (Rennstrecke, 4,9 km)',
+    name: 'Rundkurs einfach (4,9 km, 6 Kurven)',
     text: 'Fiktiver Rundkurs mit langen Geraden, Haarnadel, Bergauf-Passage und Gefälle – volle Rennfahrt mit Bremsen und Gangwechseln.',
     road: {
       name: 'Rundkurs',
@@ -133,7 +189,25 @@ export const ROAD_PRESETS: { id: string; name: string; text: string; road: Omit<
 
 export function defaultRoad(): RoadInput {
   const p = ROAD_PRESETS[0].road;
-  return { ...p, segments: p.segments.map((s) => ({ ...s })), cdA: 0.65, pedalMax: 100, brakeDecel: 8, shiftRpm: 0, launchRpm: 0, shiftTime: 0.3 };
+  return { ...p, segments: p.segments.map((s) => ({ ...s })), cdA: 0.65, pedalMax: 100, brakeDecel: 10, shiftRpm: 0, launchRpm: 0, shiftTime: 0.45, powershift: false, calcSpeed: 1 };
+}
+
+/** speed limit of a segment for a tyre grip μ [m/s] (Infinity: none) */
+export function segmentLimit(s: RoadSegment, mu: number): number {
+  let v = s.vmax > 0 ? s.vmax / 3.6 : Infinity;
+  if (s.radius && s.radius > 0) v = Math.min(v, Math.sqrt(Math.max(mu, 0.1) * G * s.radius));
+  return v;
+}
+
+/** maximum traction force with dynamic axle-load shift [N] */
+export function tractionLimit(veh: VehicleInput): number {
+  const m = veh.mass;
+  const mu = veh.mu;
+  const drive = veh.drive ?? (veh.drivenAxleShare >= 0.99 ? 'awd' : 'fwd');
+  if (drive === 'awd') return mu * m * G;
+  const hl = veh.cgRatio ?? 0.2;
+  const base = mu * m * G * veh.drivenAxleShare;
+  return drive === 'rwd' ? base / Math.max(1 - mu * hl, 0.3) : base / (1 + mu * hl);
 }
 
 export function routeLength(r: RoadInput): number {
@@ -214,6 +288,10 @@ export class RoadVehicle {
   private shiftDown = false;
   private sinceShift = 10;
   private piI = 0;
+  /** time since the last pedal/brake/state change [s] (steady driving → cycle multiple) */
+  private sinceChange = 0;
+  private lastPedalCmd = 1;
+  private pedalRef = 1;
   t100 = NaN;
   t200 = NaN;
   quarterMile = NaN;
@@ -274,12 +352,23 @@ export class RoadVehicle {
     return this.road.laps > 0 && this.lap >= this.road.laps;
   }
 
+  /** braking deceleration: the driver's, limited by the tyre grip [m/s²] */
+  get brakeDecel(): number {
+    return Math.max(Math.min(this.road.brakeDecel, this.veh.mu * G), 0.5);
+  }
+
+  /** steady driving: no shift, launch, pedal or brake change in the last 0.3 s */
+  get steady(): boolean {
+    return this.state === 'drive' && this.sinceShift > 0.3 && this.sinceChange > 0.3;
+  }
+
   /** speed limit the driver aims for now [m/s] (Infinity: none), brake if needed */
   private driverTarget(): { vLim: number; brakeNow: boolean } {
-    const a = Math.max(this.road.brakeDecel, 0.5);
+    const a = this.brakeDecel;
+    const mu = this.veh.mu;
     const segs = this.road.segments;
     const cur = this.segmentAt(this.x);
-    let vLim = cur.seg.vmax > 0 ? cur.seg.vmax / 3.6 : Infinity;
+    let vLim = segmentLimit(cur.seg, mu);
     let brakeNow = this.v > vLim + 0.5;
     // look ahead over the braking distance from the current speed (wrapping into the next lap)
     const horizon = (this.v * this.v) / (2 * a) + 30;
@@ -293,12 +382,10 @@ export class RoadVehicle {
         if (lastLap) break;
         k = 0;
       }
+      const vl = segmentLimit(segs[k], mu);
+      // brake so the limit is reached at the segment start (5 m margin)
+      if (Number.isFinite(vl) && this.v > vl && this.v * this.v - vl * vl >= 2 * a * Math.max(d - 5, 0)) brakeNow = true;
       const s = segs[k];
-      if (s.vmax > 0) {
-        const vl = s.vmax / 3.6;
-        // brake so the limit is reached at the segment start (5 m margin)
-        if (this.v > vl && this.v * this.v - vl * vl >= 2 * a * Math.max(d - 5, 0)) brakeNow = true;
-      }
       d += s.length;
     }
     if (!Number.isFinite(vLim) && brakeNow) vLim = this.v;
@@ -331,12 +418,22 @@ export class RoadVehicle {
     } else {
       this.piI = Math.min(this.piI + 0.2 * h, 0.4);
     }
+    // progressive throttle (corner exit): pedal rises at most 2.5 /s, lifting is immediate
+    if (this.state === 'drive' && pedal > this.lastPedalCmd) pedal = Math.min(pedal, this.lastPedalCmd + 2.5 * h);
+    // steady driving: pedal within ±2 % of the reference since the last change, brake unchanged
+    if (Math.abs(pedal - this.pedalRef) > 0.02 || (brake > 0) !== this.brake > 0) {
+      this.sinceChange = 0;
+      this.pedalRef = pedal;
+    } else this.sinceChange += h;
+    this.lastPedalCmd = pedal;
     // ---- gear selection ----
     const nG = veh.gears.length;
     if (this.state === 'drive' && this.sinceShift > 0.4) {
       const rpmNow = this.rpmAt(this.v);
       if (rpmNow >= this.shiftRpm && this.gear < nG && pedal > 0.05) this.startShift(this.gear + 1, rpmEngine);
-      else if (this.gear > 1 && this.rpmAt(this.v, this.gear - 1) < this.shiftRpm * 0.85 && (brake > 0 || (pedal > 0.6 && rpmNow < this.shiftRpm * 0.45)))
+      // downshift while braking only as far as the lower gear stays below ≈ 78 % of the shift
+      // speed (driver picks the corner gear, no 1st-gear hairpins at the limiter)
+      else if (this.gear > 1 && this.rpmAt(this.v, this.gear - 1) < this.shiftRpm * 0.78 && (brake > 0 || (pedal > 0.6 && rpmNow < this.shiftRpm * 0.45)))
         this.startShift(this.gear - 1, rpmEngine);
       else if (this.gear === 1 && rpmNow < this.launchRpm * 0.7) this.state = 'launch';
       else if (this.gear > 1 && rpmNow < Math.min(this.launchRpm, 0.3 * this.shiftRpm)) this.startShift(this.gear - 1, rpmEngine);
@@ -348,8 +445,8 @@ export class RoadVehicle {
     const Froll = this.v > 0.05 ? veh.rollingResistance * m * G * Math.cos(alpha) : 0;
     const Fgrade = m * G * Math.sin(alpha);
     const Fdl = dragTorque(veh, ww) / r;
-    const Fbrake = brake * m * Math.max(this.road.brakeDecel, 0.5);
-    const Ftrac = veh.mu * m * G * veh.drivenAxleShare;
+    const Fbrake = brake * m * this.brakeDecel;
+    const Ftrac = tractionLimit(veh);
     let rpmSet: number;
     let rpmRate: number;
     let Fdrive = 0;
@@ -370,8 +467,14 @@ export class RoadVehicle {
       const target = this.rpmAt(this.v);
       rpmSet = this.shiftFrom + (target - this.shiftFrom) * f;
       rpmRate = (target - this.shiftFrom) / Math.max(this.road.shiftTime, 0.05);
-      // upshift: off the pedal; downshift: blip for rev-matching
-      pedal = this.shiftDown ? 0.35 : 0;
+      if (this.road.powershift) {
+        // torque handover: the slipping clutch of the new gear carries the engine torque
+        if (brake > 0) pedal = this.shiftDown ? 0.2 : 0;
+        Fdrive = Math.min((c * i * Te) / r, Ftrac);
+      } else {
+        // manual: clutch open; upshift off the pedal, downshift with a blip for rev-matching
+        pedal = this.shiftDown ? 0.35 : 0;
+      }
     } else {
       Fdrive = (c * i * Te) / r;
       if (Fdrive > Ftrac) Fdrive = Ftrac;
@@ -456,31 +559,36 @@ export class RoadVehicle {
 
 /**
  * Example vehicles for the road simulation (estimated values, no specific model): gear
- * ratios, final drive, tyre radius, mass, axle load, tyre grip and drag area.
+ * ratios, final drive, tyre radius, mass with driver, axle load, tyre grip, centre of
+ * gravity, drag area and gearbox type.
  */
-export const ROAD_VEHICLES: { id: string; name: string; cdA: number; vehicle: Partial<VehicleInput> }[] = [
+export const ROAD_VEHICLES: { id: string; name: string; cdA: number; vehicle: Partial<VehicleInput>; road: Pick<RoadInput, 'powershift' | 'shiftTime' | 'brakeDecel'> }[] = [
   {
     id: 'compact',
-    name: 'Kompaktwagen, Frontantrieb, 6-Gang',
+    name: 'Kompaktwagen, Frontantrieb, 6-Gang Hand (1250 kg)',
     cdA: 0.65,
-    vehicle: { gears: [3.36, 2.1, 1.48, 1.16, 0.94, 0.78], finalDrive: 4.39, wheelRadius: 0.305, mass: 1250, drivenAxleShare: 0.6, mu: 1.0 },
+    vehicle: { gears: [3.36, 2.1, 1.48, 1.16, 0.94, 0.78], finalDrive: 4.39, wheelRadius: 0.305, mass: 1250, drivenAxleShare: 0.6, mu: 1.0, drive: 'fwd', cgRatio: 0.21 },
+    road: { powershift: false, shiftTime: 0.45, brakeDecel: 9 },
   },
   {
     id: 'sport',
-    name: 'Sportcoupé, Heckantrieb, 7-Gang-DKG',
+    name: 'Sportcoupé, Heckantrieb, 7-Gang-DKG (1600 kg)',
     cdA: 0.72,
-    vehicle: { gears: [4.81, 2.59, 1.7, 1.28, 1.0, 0.84, 0.67], finalDrive: 3.46, wheelRadius: 0.335, mass: 1600, drivenAxleShare: 0.52, mu: 1.15 },
+    vehicle: { gears: [4.81, 2.59, 1.7, 1.28, 1.0, 0.84, 0.67], finalDrive: 3.46, wheelRadius: 0.335, mass: 1600, drivenAxleShare: 0.52, mu: 1.15, drive: 'rwd', cgRatio: 0.18 },
+    road: { powershift: true, shiftTime: 0.12, brakeDecel: 11 },
   },
   {
     id: 'saloon',
-    name: 'Reiselimousine, Allrad, 8-Gang-Automatik',
+    name: 'Reiselimousine, Allrad, 8-Gang-Automatik (1850 kg)',
     cdA: 0.68,
-    vehicle: { gears: [5.0, 3.2, 2.14, 1.72, 1.31, 1.0, 0.82, 0.64], finalDrive: 3.15, wheelRadius: 0.34, mass: 1850, drivenAxleShare: 1.0, mu: 1.0 },
+    vehicle: { gears: [5.0, 3.2, 2.14, 1.72, 1.31, 1.0, 0.82, 0.64], finalDrive: 3.15, wheelRadius: 0.34, mass: 1850, drivenAxleShare: 1.0, mu: 1.0, drive: 'awd', cgRatio: 0.2 },
+    road: { powershift: true, shiftTime: 0.25, brakeDecel: 9.5 },
   },
   {
     id: 'formula',
-    name: 'Formelwagen (ohne Abtrieb), 7-Gang',
+    name: 'Formelwagen (ohne Abtrieb), 7-Gang sequenziell (620 kg)',
     cdA: 1.1,
-    vehicle: { gears: [5.9, 4.3, 3.4, 2.75, 2.3, 2.0, 1.79], finalDrive: 4.0, wheelRadius: 0.33, mass: 620, drivenAxleShare: 0.55, mu: 1.7 },
+    vehicle: { gears: [5.9, 4.3, 3.4, 2.75, 2.3, 2.0, 1.79], finalDrive: 4.0, wheelRadius: 0.33, mass: 620, drivenAxleShare: 0.55, mu: 1.7, drive: 'rwd', cgRatio: 0.11 },
+    road: { powershift: false, shiftTime: 0.05, brakeDecel: 16 },
   },
 ];
