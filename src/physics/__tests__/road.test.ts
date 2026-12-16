@@ -130,6 +130,20 @@ describe('road simulation on the engine dyno', () => {
     expect(R.vmax).toBeGreaterThan(70);
     expect(R.fuelL100).toBeGreaterThan(3);
     expect(R.fuelL100).toBeLessThan(200);
+    // ram air (default): the engine bay and the intake air warm up over ambient
+    const Ta = op.ambient.T - 273.15;
+    const lastK = run[run.length - 1];
+    expect(s.bayTemp[lastK]).toBeGreaterThan(Ta + 1);
+    expect(s.intakeAir[lastK]).toBeGreaterThan(Ta + 0.2);
+    expect(s.intakeAir[lastK]).toBeLessThan(s.bayTemp[lastK]);
+  });
+
+  it('without ram air the bench conditioning cools as on the dyno', { timeout: 600_000 }, () => {
+    const r = runDynoTest(defaultEngine(), roadDyno((d) => (d.test.road.ramAir = false)), op);
+    const s = r.samples;
+    expect(r.aborted).toBe(false);
+    expect(Math.max(...s.intakeAir)).toBeCloseTo(op.ambient.T - 273.15, 6);
+    expect(s.bayTemp.every((x) => Number.isNaN(x))).toBe(true);
   });
 
   it('fast computation: same lap within 2 % with fewer computed cycles', { timeout: 600_000 }, () => {

@@ -907,6 +907,13 @@ export class EngineSim {
     if (this.boost) this.boost.cycleMultiple = Math.max(1, Math.round(k));
   }
 
+  /** cooling air of the charge-air cooler: factor on the dyno-fan conductance, air temperature [K] */
+  setCoolingAir(factor: number, T: number | null) {
+    if (!this.boost) return;
+    this.boost.coolAirFactor = Math.max(factor, 0);
+    this.boost.coolAirT = T;
+  }
+
   /** water / water–methanol / nitrous injection (null or all zero: off) */
   setAux(a: AuxInjection | null) {
     this.aux = a && (a.water > 0 || a.methanol > 0 || a.n2o > 0) ? { ...a } : null;

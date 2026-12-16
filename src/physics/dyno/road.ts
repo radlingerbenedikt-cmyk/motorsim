@@ -86,6 +86,12 @@ export interface RoadInput {
    * several cycles up to ≈ 50 / 120 ms (mechanics, turbo, heat and fuel scaled).
    */
   calcSpeed?: number;
+  /**
+   * ram air (default on): the vehicle's radiator, the charge-air cooler and the engine
+   * bay see the driving speed – heat soak in slow sections, cooling on the straights.
+   * Off: the dyno's conditioning unit and fan as on the bench.
+   */
+  ramAir?: boolean;
 }
 
 const seg = (length: number, grade: number, vmax: number, name?: string): RoadSegment => ({ length, grade, vmax, name });
@@ -218,7 +224,7 @@ export const ROAD_PRESETS: { id: string; name: string; text: string; road: Omit<
 
 export function defaultRoad(): RoadInput {
   const p = ROAD_PRESETS[0].road;
-  return { ...p, segments: p.segments.map((s) => ({ ...s })), cdA: 0.65, pedalMax: 100, brakeDecel: 10, shiftRpm: 0, launchRpm: 0, shiftTime: 0.45, powershift: false, calcSpeed: 1 };
+  return { ...p, segments: p.segments.map((s) => ({ ...s })), cdA: 0.65, pedalMax: 100, brakeDecel: 10, shiftRpm: 0, launchRpm: 0, shiftTime: 0.45, powershift: false, calcSpeed: 1, ramAir: true };
 }
 
 /** speed limit of a segment for a tyre grip μ [m/s] (Infinity: none) */

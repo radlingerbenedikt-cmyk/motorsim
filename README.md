@@ -329,6 +329,16 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     Motor hält – der Lauf endet beim Motorschaden.
   - Ergebnis: Rundenzeiten, Laufleistung, V_max und Schnitt, 0–100/0–200 km/h, Viertelmeile, Verbrauch in
     l/100 km, Volllastanteil, Schaltvorgänge.
+  - **Fahrtwind** (Standard an): Wasserkühler (mit Lüfter), Ladeluftkühler und Motorraum sehen die
+    Fahrgeschwindigkeit statt der Konditionieranlage des Prüfstands. Ladeluftkühler: Leitwert
+    ∝ (u/20 m/s)^0,8 des Prüfstandsgebläses (mind. 12 % im Stand) – bei 200 km/h kühlt er besser als
+    auf dem Prüfstand, in langsamen Passagen und im Stand staut sich die Wärme im Kern. Motorraum: belüftet
+    mit der Kühlerluft (≈ ¼ der Fahrgeschwindigkeit, mind. 1,5 m/s), beheizt von Kühlerabwärme, Motorblock
+    und Krümmer, Zeitkonstante 60 s; der Luftfilter saugt ≈ 35 % Motorraumluft (gleiche absolute Feuchte).
+    Kanäle: Ansaugluft (Luftfilter), Motorraum, LLK-Netz. Ergebnis N55 im Sportcoupé auf dem
+    Grand-Prix-Kurs: Die Rundenzeiten bleiben auf 0,1 s gleich – der bessere Ladeluftkühler auf den Geraden
+    gleicht die wärmere Ansaugluft aus; das Kühlmittel liegt ≈ 7 K höher. Spürbar wird der Hitzestau bei
+    langsamer Fahrt, im Stand, an heißen Tagen und bei langen Läufen mit Zeitraffer.
   - **Drag Race** 1/8, 1/4 und 1/2 Meile: stehender Start mit Launch-Drehzahl, Vollgas. Der **Zeitzettel**
     zeigt 60 ft, 330 ft, 1/8 Meile, 1000 ft, 1/4 Meile und 1/2 Meile mit Zeit und Geschwindigkeit
     (innerhalb des Zeitschritts interpoliert). M2 im Sportcoupé: 60 ft 2,39 s, 1/8 Meile 8,44 s bei

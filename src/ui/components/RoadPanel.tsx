@@ -115,6 +115,11 @@ export function RoadEditor() {
           <option value={2}>Sehr schnell (≈ 4–6×)</option>
         </select>
       </label>
+      <label className="flex items-center gap-2 py-0.5">
+        <input type="checkbox" checked={R.ramAir !== false} onChange={(e) => setR('ramAir', e.target.checked)} data-testid="road-ramair" />
+        Fahrtwind (Kühler, Ladeluftkühler, Motorraum)
+        <Tip text="An: Wasserkühler, Ladeluftkühler und Motorraum sehen die Fahrgeschwindigkeit. In langsamen Passagen und beim Stehen staut sich die Wärme (Motorraum, Ansaugluft, Ladeluft), auf den Geraden kühlt der Fahrtwind – die Leistung schwankt über die Runde und sinkt mit der Zeit. Kühlerlüfter läuft mit. Aus: Konditionieranlage und Gebläse des Prüfstands wie auf dem Prüfstand (konstante Kühlung)." />
+      </label>
       <Num label="Runden" value={R.laps} min={0} max={1000} step={1} onChange={(v) => setR('laps', Math.round(v))} tip="0 = fahren, bis gestoppt wird oder der Motor aufgibt." />
       <Num
         label="Zeitraffer"

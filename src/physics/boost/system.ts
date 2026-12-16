@@ -236,6 +236,12 @@ export class BoostSystem {
   Tcore = 298;
   private hAgasNom = 0;
   private hAair = 0;
+  /**
+   * cooling air of the charge-air cooler relative to the dyno fan (road: ram air
+   * ∝ (u/u_ref)^0.8) and its temperature (null: ambient)
+   */
+  coolAirFactor = 1;
+  coolAirT: number | null = null;
   private Ccore = 1;
   private icQ = 0;
   // cycle means
@@ -654,7 +660,7 @@ export class BoostSystem {
         Q += (hA / 3) * (n.T - this.Tcore);
       }
       this.icQ += Q * dt;
-      this.Tcore += ((Q - this.hAair * (this.Tcore - this.ambientT)) / this.Ccore) * dt;
+      this.Tcore += ((Q - this.hAair * this.coolAirFactor * (this.Tcore - (this.coolAirT ?? this.ambientT))) / this.Ccore) * dt;
     }
     // blow-off valve: diaphragm between throttle pipe and manifold
     if (this.bov && this.plenum) {

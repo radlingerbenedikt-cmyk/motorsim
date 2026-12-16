@@ -428,6 +428,8 @@ export const DYNO_CHANNELS = [
   { key: 'fan', label: 'Kühlerlüfter', unit: '-' },
   { key: 'boost', label: 'Ladedruck (rel., vor Drosselklappe)', unit: 'bar' },
   { key: 'boostTarget', label: 'Ladedruck-Soll (abs.)', unit: 'bar' },
+  { key: 'intakeAir', label: 'Ansaugluft (Luftfilter)', unit: '°C' },
+  { key: 'bayTemp', label: 'Motorraum (Streckenfahrt)', unit: '°C' },
   { key: 'iatPre', label: 'Ladelufttemp. vor LLK', unit: '°C' },
   { key: 'iatPost', label: 'Ladelufttemp. nach LLK', unit: '°C' },
   { key: 'icCore', label: 'LLK-Netz Temperatur', unit: '°C' },
@@ -807,8 +809,15 @@ export class DynoSim {
   private engineOp(rpm: number): OperatingPoint {
     const h = this.harness;
     const pl = this.play;
+    // road with ram air: the engine breathes the intake air (heat soak), same absolute humidity
+    let ambient = this.op.ambient;
+    if (Number.isFinite(this.iat) && this.road && this.dyno.test.road.ramAir !== false && this.iat !== ambient.T) {
+      const ps = (T: number) => Math.exp((17.62 * (T - 273.15)) / (T - 30.03));
+      ambient = { ...ambient, T: this.iat, rh: (ambient.rh * ps(ambient.T)) / ps(this.iat) };
+    }
     return {
       ...this.op,
+      ambient,
       rpm,
       throttle: h ? h.throttle : this.throttle,
       // "Spielwiese" without ECU: fuel trim on λ, spark offset, boost offset on the bench controller
@@ -894,6 +903,33 @@ export class DynoSim {
     const T = h.ecu.cfg.tables;
     const inp = { rpm, pedal: this.input * 100, clt: this.thermal.s.Tc - 273.15 };
     return Math.min(Math.max((lookup(T.pedalMap, inp) + (h.ecu.cfg.idle.enabled ? lookup(T.idleBase, inp) : 0)) / 100, 0.001), 1);
+  }
+
+  /**
+   * Road: engine bay and intake air (heat soak). The bay is ventilated by the radiator
+   * air, ṁ·c_p = ρ·A·u·c_p with A ≈ 0.35 m² and the face velocity u = max(u_vehicle/4, 1.5 m/s)
+   * (radiator face velocity ≈ 0.2–0.3 × driving speed, fan / natural draught at standstill); it receives the radiator heat, the heat of the engine block
+   * (UA ≈ 60 W/K to the coolant temperature) and ≈ 2 % of the fuel power radiated by the
+   * exhaust manifold; time constant 60 s (bay structure, hoses, air box). The air filter
+   * draws ≈ 35 % bay air (Wolff, Ramsauer, SAE 2005-01-2054: intake +5…+25 K over ambient
+   * in slow driving). The charge-air cooler gets ram air, conductance ∝ (u/20 m/s)^0.8 of
+   * the dyno fan (20 m/s), at least 12 % (natural draught).
+   */
+  private bayT = NaN;
+  private iat = NaN;
+
+  private ramAirStep(r: EngineResult, rpm: number, dt: number) {
+    const Ta = this.op.ambient.T;
+    if (!Number.isFinite(this.bayT)) this.bayT = Ta;
+    const u = Math.max(this.road!.v, 0);
+    const mcp = 1.2 * 0.35 * Math.max(0.25 * u, 1.5) * 1005;
+    const pFuel = r.mFuel * this.sim.fuel.LHV * (rpm / (60 * this.rpc));
+    const Q = this.thermal.s.qReject + 60 * Math.max(this.thermal.s.Tc - this.bayT, 0) + 0.02 * pFuel;
+    const Tss = Ta + Q / mcp;
+    this.bayT += (Tss - this.bayT) * (1 - Math.exp(-dt / 60));
+    // quantised: the engine rebuilds its inlet composition on every change
+    this.iat = Math.round((Ta + 0.35 * (this.bayT - Ta)) * 4) / 4;
+    this.sim.setCoolingAir(Math.max(Math.pow(u / 20, 0.8), 0.12), Ta);
   }
 
   /** "Spielwiese" water / water–methanol / nitrous for this cycle (nitrous armed at WOT above n2oRpm) */
@@ -1584,12 +1620,18 @@ export class DynoSim {
     // thermal model: heat flows of the cycle just simulated
     const qWall = r.Qwall * (rpmE / (60 * this.rpc));
     const pFric = (r.fmep * this.Vd * rpmE * W) / (2 * Math.PI * this.rpc);
-    const air = this.chassis ? { kind: 'vehicle' as const, airSpeed: this.omega * d.roller.radius, Tamb: this.op.ambient.T } : { kind: 'dyno' as const };
+    const ram = this.road && d.test.road.ramAir !== false;
+    const air = this.chassis
+      ? { kind: 'vehicle' as const, airSpeed: this.omega * d.roller.radius, Tamb: this.op.ambient.T }
+      : ram
+        ? { kind: 'vehicle' as const, airSpeed: this.road!.v, Tamb: this.op.ambient.T, fan: true }
+        : { kind: 'dyno' as const };
     // time lapse: the thermal masses integrate k·Dt in sub-steps of ≤ 1 s (explicit Euler,
     // shortest time constant ≈ 10 s)
     const DtTh = (kMul > 1 ? this.t - t0 : Dt) * this.timeLapse;
     const nTh = Math.max(Math.ceil(DtTh / 1), 1);
     for (let k = 0; k < nTh; k++) this.thermal.step(DtTh / nTh, qWall, pFric, air);
+    if (ram) this.ramAirStep(r, rpmE, DtTh);
     return this.record(r, { Tlc, Tmeas, alpha: alphaMean, Tem: sumTem / n, Fx, lossP: NaN });
   }
 
@@ -1767,6 +1809,8 @@ export class DynoSim {
       fan: inf ? (inf.fan ? 1 : 0) : NaN,
       boost: b ? (b.p2 - this.op.ambient.p) / 1e5 : NaN,
       boostTarget: inf && Number.isFinite(inf.boostTarget) ? inf.boostTarget / 100 : this.op.boostTarget != null ? (this.op.boostTarget + this.op.ambient.p) / 1e5 : NaN,
+      intakeAir: (Number.isFinite(this.iat) ? this.iat : this.op.ambient.T) - 273.15,
+      bayTemp: Number.isFinite(this.bayT) ? this.bayT - 273.15 : NaN,
       iatPre: b ? b.T2 - 273.15 : NaN,
       iatPost: b ? b.TIC - 273.15 : NaN,
       icCore: b ? b.Tcore - 273.15 : NaN,
