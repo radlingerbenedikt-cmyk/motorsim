@@ -20,8 +20,16 @@ const AUX_SLIDERS: typeof SLIDERS = [
  * "Spielwiese": three simple knobs on top of the calibration – fuel, boost ("Dampf"),
  * spark – switched on on demand, live while the test runs.
  */
-export function PlayPanel() {
+export interface PlayLive {
+  bottle: number;
+  pressure: number;
+  bottleT: number;
+  flow: number;
+}
+
+export function PlayPanel({ live }: { live?: PlayLive }) {
   const { dyno, set, cfg } = useStore();
+  const benchKnock = !dyno.ecu.enabled && !!dyno.benchKnock?.enabled;
   const P: PlayTrim = dyno.play ?? NO_PLAY;
   const boosted = !!cfg.boost && (cfg.boost.kind === 'turbo' || cfg.boost.kind === 'compound');
   const upd = (q: Partial<PlayTrim>) => set({ dyno: { ...dyno, play: { ...P, ...q } } });
@@ -102,6 +110,17 @@ export function PlayPanel() {
               </div>
             );
           })}
+          <label className={`flex items-center gap-1 text-[11px] ${benchKnock ? '' : 'opacity-50'}`}>
+            <input
+              type="checkbox"
+              checked={(P.knockAdv ?? 0) > 0}
+              disabled={!benchKnock}
+              onChange={(e) => upd({ knockAdv: e.target.checked ? 10 : 0 })}
+              data-testid="play-knock-adv"
+            />
+            Klopfabstand nutzen: Zündung bis an die Klopfgrenze (max. +10°)
+            <Tip text="Die Klopfregelung des Prüfstands stellt die Zündung ohne Klopfen über die Kennlinie hinaus vor – bis es klopft oder bis zum besten Drehmoment (MBT, CA50 ≈ 8° n.OT). Erst damit wird aus Wasser oder Methanol Leistung: die Ladung ist kühler, die Klopfgrenze liegt früher. Grüne Balken in der Klopfanzeige = Frühverstellung. Nur ohne ECU und mit eingeschalteter Prüfstands-Klopfregelung." />
+          </label>
           {(P.n2o ?? 0) > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               <label className="flex items-center gap-1">
@@ -122,6 +141,43 @@ export function PlayPanel() {
                 <input type="checkbox" checked={!!P.n2oDry} onChange={(e) => upd({ n2oDry: e.target.checked })} data-testid="play-n2o-dry" />
                 trocken (ohne Zusatzsprit)
               </label>
+              <label className="flex items-center gap-1">
+                Flasche
+                <select
+                  className="rounded border border-slate-600 bg-slate-800 px-1 py-0"
+                  value={P.n2oBottle ?? 4.5}
+                  onChange={(e) => upd({ n2oBottle: Number(e.target.value) })}
+                  data-testid="play-n2o-bottle"
+                >
+                  {[
+                    [1.1, '1,1 kg (2,5 lb)'],
+                    [2.3, '2,3 kg (5 lb)'],
+                    [4.5, '4,5 kg (10 lb)'],
+                    [6.8, '6,8 kg (15 lb)'],
+                  ].map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={P.n2oHeater ?? true} onChange={(e) => upd({ n2oHeater: e.target.checked })} data-testid="play-n2o-heater" />
+                Flaschenheizung (29 °C)
+                <Tip text="Flüssiges Lachgas steht unter seinem eigenen Dampfdruck: 50 bar bei 20 °C, 63 bar bei 29 °C. Die Düsen sind für 62 bar (900 psi) bemessen; der Durchfluss geht mit der Wurzel des Druckgefälles. Beim Schuss verdampft in der Flasche Lachgas nach – die Flasche kühlt ab, der Druck und damit der Schub fallen. Die Heizung (400 W, Thermostat) holt das zwischen den Läufen wieder auf. Ist die Flüssigkeit verbraucht (≈ 4 % Rest), ist die Flasche leer." />
+              </label>
+              <button className="btn px-2 py-0 text-[11px]" onClick={() => upd({ n2oFill: (P.n2oFill ?? 0) + 1 })} data-testid="play-n2o-fill">
+                Flasche füllen
+              </button>
+              <span className="text-[10px] text-slate-400">
+                ≈ {((P.n2oBottle ?? 4.5) * 0.96 / ((P.n2o ?? 0) * N2O_PER_PS)).toFixed(0)} s Vollgas je Füllung
+              </span>
+            </div>
+          )}
+          {(P.n2o ?? 0) > 0 && live && Number.isFinite(live.bottle) && (
+            <div className={`rounded px-1 font-mono text-[11px] ${live.bottle <= 0.04 * (P.n2oBottle ?? 4.5) + 1e-6 ? 'bg-rose-900/50 text-rose-200' : 'bg-slate-800 text-slate-200'}`} data-testid="play-n2o-live">
+              {live.bottle <= 0.04 * (P.n2oBottle ?? 4.5) + 1e-6 ? 'Flasche leer · ' : live.flow > 0 ? 'Lachgas AN · ' : 'bereit · '}
+              {live.bottle.toFixed(2)} kg · {live.pressure.toFixed(1)} bar · {live.bottleT.toFixed(1)} °C{live.flow > 0 ? ` · ${live.flow.toFixed(2)} kg/min` : ''}
             </div>
           )}
         </div>

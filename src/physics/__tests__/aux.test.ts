@@ -4,6 +4,7 @@ import { EngineSim, N2O_DECOMP, probeH, probeReading, type AuxInjection, type En
 import { defaultDynoConfig, N2O_PER_PS, runDynoTest } from '../dyno/dynoSim';
 import { defaultRoad, ROAD_PRESETS, RoadVehicle, TIMESLIP_MARKS } from '../dyno/road';
 import { DEFAULT_VEHICLE } from '../dyno/vehicle';
+import { N2O_P_REF, N2oBottle, n2oLatentHeat, n2oVapourPressure } from '../dyno/nitrous';
 
 /*
  * Exhaust-gas thermocouple, water / water–methanol / nitrous injection, drag strip and
@@ -99,10 +100,43 @@ describe('water, water–methanol and nitrous injection', () => {
     const on = steady(3000);
     const off = steady(6000);
     const last = (a: number[]) => a[a.length - 1];
-    expect(last(on.samples.n2oFlow)).toBeCloseTo(50 * N2O_PER_PS * 60, 2);
+    // nominal jet at 900 psi; the heated bottle (≈ 63 bar) cools a little during the shot
+    expect(last(on.samples.n2oFlow) / (50 * N2O_PER_PS * 60)).toBeGreaterThan(0.95);
+    expect(last(on.samples.n2oFlow) / (50 * N2O_PER_PS * 60)).toBeLessThan(1.03);
+    expect(last(on.samples.n2oBottle)).toBeLessThan(4.5);
+    expect(last(on.samples.n2oPressure)).toBeGreaterThan(55);
     expect(last(on.samples.n2oUsed)).toBeGreaterThan(0);
     expect(last(off.samples.n2oFlow)).toBe(0);
     expect(last(on.samples.torqueTrue)).toBeGreaterThan(last(off.samples.torqueTrue) * 1.05);
+  });
+});
+
+describe('using the knock margin (bench knock control advances)', () => {
+  it('advances beyond the spark table only while knock-free and before MBT', { timeout: 300_000 }, () => {
+    const cfg = defaultEngine();
+    const run = (knockAdv: number, throttle: number) => {
+      const d = defaultDynoConfig();
+      d.test.mode = 'steady';
+      d.test.steadyPoints = [3000];
+      d.test.throttle = throttle;
+      d.test.settleTime = 4;
+      d.test.measureTime = 0.3;
+      d.damage = false;
+      d.play = { enabled: true, fuel: 0, boost: 0, spark: 0, knockAdv };
+      return runDynoTest(cfg, d, defaultOperatingPoint());
+    };
+    const last = (a: number[]) => a[a.length - 1];
+    // part load, knock-free: advance (or hold at MBT), never retard
+    const base = run(0, 0.35);
+    const adv = run(10, 0.35);
+    expect(last(base.samples.kr1)).toBe(0);
+    expect(last(adv.samples.kr1)).toBeLessThanOrEqual(0);
+    expect(last(adv.samples.kr1)).toBeGreaterThanOrEqual(-10);
+    expect(last(adv.samples.spark)).toBeGreaterThanOrEqual(last(base.samples.spark));
+    expect(last(adv.samples.torqueTrue)).toBeGreaterThan(last(base.samples.torqueTrue) * 0.99);
+    // full load at the knock limit: stays at the knock limit, not beyond
+    const wot = run(10, 1);
+    expect(last(wot.samples.kr1)).toBeGreaterThan(-3);
   });
 });
 
@@ -141,5 +175,52 @@ describe('drag strip and top speed (vehicle model, constant torque)', () => {
     expect(v.v).toBeGreaterThan(120);
     expect(v.vEq).toBeGreaterThanOrEqual(v.v - 5);
     expect(['drag', 'rpm']).toContain(v.limit);
+  });
+});
+
+describe('nitrous bottle', () => {
+  it('vapour pressure and latent heat of N2O', () => {
+    // NIST: 50.6 bar at 20 °C, 63.5 bar at 29 °C (≈ 920 psi)
+    expect(n2oVapourPressure(293.15) / 1e5).toBeCloseTo(50.5, 0);
+    expect(n2oVapourPressure(302.15) / 1e5).toBeGreaterThan(61);
+    expect(n2oVapourPressure(302.15) / 1e5).toBeLessThan(65);
+    expect(n2oLatentHeat(184.7)).toBeCloseTo(376e3, -3);
+    expect(n2oLatentHeat(293.15) / 1e3).toBeGreaterThan(150);
+    expect(n2oLatentHeat(293.15) / 1e3).toBeLessThan(200);
+  });
+
+  it('the jet flows its nominal rate at 900 psi, √Δp otherwise', () => {
+    const b = new N2oBottle(4.5, 300);
+    const T900 = (() => {
+      let lo = 290;
+      let hi = 309;
+      for (let i = 0; i < 60; i++) {
+        const m = (lo + hi) / 2;
+        if (n2oVapourPressure(m) > N2O_P_REF) hi = m;
+        else lo = m;
+      }
+      return lo;
+    })();
+    b.T = T900;
+    expect(b.flow(0.04, 1e5)).toBeCloseTo(0.04, 3);
+    b.T = 293.15;
+    expect(b.flow(0.04, 1e5) / 0.04).toBeCloseTo(Math.sqrt((n2oVapourPressure(293.15) - 1e5) / (N2O_P_REF - 1e5)), 6);
+  });
+
+  it('a pass cools the bottle and drops the pressure; the heater recovers it; empty ends the shot', () => {
+    const b = new N2oBottle(4.5, 302.15);
+    const p0 = b.pressure;
+    // 10 s at 100 PS (2.2 kg/min) without heater
+    for (let t = 0; t < 10; t += 0.05) b.step(b.flow(2.2 / 60, 1e5) * 0.05, 0.05, 293.15, false);
+    expect(b.m).toBeLessThan(4.5 - 0.3);
+    expect(b.pressure).toBeLessThan(p0 - 3e5);
+    const pLow = b.pressure;
+    for (let t = 0; t < 300; t += 1) b.step(0, 1, 293.15, true);
+    expect(b.pressure).toBeGreaterThan(pLow + 2e5);
+    // drain to the end of the liquid
+    for (let k = 0; k < 100000 && !b.empty; k++) b.step(b.flow(2.2 / 60, 1e5) * 0.05, 0.05, 293.15, true);
+    expect(b.empty).toBe(true);
+    expect(b.flow(2.2 / 60, 1e5)).toBe(0);
+    expect(b.m).toBeCloseTo(0.04 * 4.5, 1);
   });
 });

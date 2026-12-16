@@ -314,6 +314,8 @@ function Setup() {
                 {field(p('benchKnock.retardStep', 'Rücknahme je Klopfereignis', lin('°KW', 1), 0.1, 5, 0.1, 'Spätverstellung des klopfenden Zylinders je klopfendem Arbeitsspiel.'))}
                 {field(p('benchKnock.maxRetard', 'max. Rücknahme', lin('°KW', 1), 1, 30, 0.5, 'Grenze der Spätverstellung.'))}
                 {field(p('benchKnock.recoveryRate', 'Rückregelung', lin('°KW/s', 1), 0.1, 10, 0.1, 'Wie schnell die Zündung ohne Klopfen wieder in Richtung Kennlinie vorgestellt wird.'))}
+                {field(p('benchKnock.advance', 'Klopfabstand nutzen: max. Frühverstellung', lin('°KW', 1), 0, 20, 0.5, '0 = aus. Sonst stellt der Prüfstand die Zündung ohne Klopfen über die Kennlinie hinaus vor – bis zur Klopfgrenze oder bis zum besten Wirkungsgrad (MBT: 50 % Umsatz bei CA50 ≈ 8° n.OT), höchstens um diesen Wert. So wird z. B. der Gewinn aus Wasser- oder Methanoleinspritzung sichtbar.'))}
+                {field(p('benchKnock.mbtCa50', 'MBT-Lage CA50', lin('°KW n.OT', 1), 4, 14, 0.5, 'Schwerpunktlage der Verbrennung bei bestem Drehmoment; früher bringt nichts mehr.'))}
               </>
             )}
           </>
@@ -464,7 +466,7 @@ function Instruments() {
           <OperatorPanel pedalHeight={170} />
         </div>
       )}
-      <PlayPanel />
+      <PlayPanel live={{ bottle: v('n2oBottle'), pressure: v('n2oPressure'), bottleT: v('n2oBottleT'), flow: v('n2oFlow') }} />
     </div>
   );
 }
@@ -615,16 +617,17 @@ function KnockBars({ s, n, ecu }: { s: Record<DynoChannel, number> | null; n: nu
     <div className="rounded border border-slate-700 bg-slate-800/60 p-1.5 text-xs">
       <div className="mb-1 text-[10px] uppercase text-slate-400">
         Klopfrücknahme je Zylinder [°KW]{ecu ? ' (ECU)' : ' (Prüfstand)'}
-        <Tip text="Die Klopfregelung nimmt bei Überschreiten der Erkennungsschwelle die Zündung des betroffenen Zylinders um einen Schritt zurück und regelt sie danach langsam wieder vor." />
+        <Tip text="Die Klopfregelung nimmt bei Überschreiten der Erkennungsschwelle die Zündung des betroffenen Zylinders um einen Schritt zurück und regelt sie danach langsam wieder vor. Grün/negativ: Der Prüfstand nutzt den Klopfabstand und zündet früher als die Kennlinie." />
       </div>
       <div className="flex gap-1">
         {keys.slice(0, Math.min(n, 8)).map((k, i) => {
           const x = s ? s[k] : NaN;
-          const f = Number.isFinite(x) ? Math.min(x / max, 1) : 0;
+          // negative: the bench advances beyond the spark table (knock margin used)
+          const f = Number.isFinite(x) ? Math.min(Math.abs(x) / max, 1) : 0;
           return (
             <div key={k} className="flex-1 text-center">
               <div className="relative mx-auto h-12 w-4 overflow-hidden rounded bg-slate-900">
-                <div className="absolute bottom-0 w-full bg-rose-500" style={{ height: `${f * 100}%` }} />
+                <div className={`absolute bottom-0 w-full ${x < 0 ? 'bg-emerald-500' : 'bg-rose-500'}`} style={{ height: `${f * 100}%` }} />
               </div>
               <div className="font-mono text-[10px]">{Number.isFinite(x) ? x.toFixed(1) : '–'}</div>
               <div className="text-[10px] text-slate-500">Z{i + 1}</div>

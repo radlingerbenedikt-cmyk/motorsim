@@ -69,6 +69,7 @@ import {
   type VehicleInput,
 } from './vehicle';
 import { defaultRoad, RoadVehicle, type RoadInput, type RoadSummary } from './road';
+import { N2O_HEATER_T, N2oBottle } from './nitrous';
 
 export type DynoType = 'engine' | 'chassis';
 /** response time of the EGT thermocouple [s] */
@@ -112,9 +113,17 @@ export interface PlayTrim {
   n2oRpm?: number;
   /** nitrous "dry" (no extra fuel; the mixture goes lean) instead of "wet" */
   n2oDry?: boolean;
+  /** bottle filling [kg] (4.5 kg ≙ 10 lb) */
+  n2oBottle?: number;
+  /** bottle heater (thermostat ≈ 29 °C ≙ ≈ 920 psi) */
+  n2oHeater?: boolean;
+  /** refill: a new value fills the bottle again */
+  n2oFill?: number;
+  /** use the knock margin: the bench knock control may advance up to this much [°KW] (0 = off) */
+  knockAdv?: number;
 }
 
-export const NO_PLAY: PlayTrim = { enabled: false, fuel: 0, boost: 0, spark: 0, water: 0, wmi: 0, n2o: 0, n2oRpm: 3000, n2oDry: false };
+export const NO_PLAY: PlayTrim = { enabled: false, fuel: 0, boost: 0, spark: 0, water: 0, wmi: 0, n2o: 0, n2oRpm: 3000, n2oDry: false, n2oBottle: 4.5, n2oHeater: true, n2oFill: 0 };
 
 /**
  * N2O jetting per nominal PS of the shot [kg/s]: 100 PS ≈ 2.2 kg/min (≈ 4.9 lb/min; a wet
@@ -141,9 +150,16 @@ export interface BenchKnockControl {
   maxRetard: number;
   /** recovery rate [°KW/s] */
   recoveryRate: number;
+  /**
+   * use the knock margin: advance beyond the spark table by at most this much [°KW]
+   * (0 = off), until knock or the best-torque phasing (MBT) is reached
+   */
+  advance?: number;
+  /** MBT criterion: 50 % mass burned at this angle after TDC [°KW] */
+  mbtCa50?: number;
 }
 
-export const DEFAULT_BENCH_KNOCK: BenchKnockControl = { enabled: true, threshold: 0.3, retardStep: 1.5, maxRetard: 12, recoveryRate: 1 };
+export const DEFAULT_BENCH_KNOCK: BenchKnockControl = { enabled: true, threshold: 0.3, retardStep: 1.5, maxRetard: 12, recoveryRate: 1, advance: 0, mbtCa50: 8 };
 
 /** physical starter motor (see header) */
 export const STARTER = { T0: 120, n0: 450, nOff: 650 };
@@ -366,6 +382,9 @@ export const DYNO_CHANNELS = [
   { key: 'waterFlow', label: 'Wasser-/Methanol-Einspritzung', unit: 'kg/h' },
   { key: 'n2oFlow', label: 'Lachgas (N2O)', unit: 'kg/min' },
   { key: 'n2oUsed', label: 'Lachgas verbraucht', unit: 'kg' },
+  { key: 'n2oBottle', label: 'Lachgas-Flasche Inhalt', unit: 'kg' },
+  { key: 'n2oPressure', label: 'Lachgas-Flaschendruck', unit: 'bar' },
+  { key: 'n2oBottleT', label: 'Lachgas-Flaschentemperatur', unit: '°C' },
   { key: 'fuelFlow', label: 'Kraftstoffmassenstrom', unit: 'kg/h' },
   { key: 'bsfc', label: 'spez. Verbrauch', unit: 'g/kWh' },
   { key: 'volEff', label: 'Liefergrad', unit: '-' },
@@ -823,9 +842,23 @@ export class DynoSim {
     }
     const n = r.cylinders.length;
     if (this.benchKr.length !== n) this.benchKr = new Array(n).fill(0);
+    const adv = Math.max(k.advance ?? 0, this.play.knockAdv ?? 0, 0);
+    const mbt = k.mbtCa50 ?? 8;
     for (let i = 0; i < n; i++) {
-      const knock = r.cylinders[i].mapo / 1e5 > k.threshold;
-      this.benchKr[i] = knock ? Math.min(this.benchKr[i] + k.retardStep, k.maxRetard) : Math.max(this.benchKr[i] - k.recoveryRate * dt, 0);
+      const c = r.cylinders[i];
+      const knock = c.mapo / 1e5 > k.threshold;
+      let kr = this.benchKr[i];
+      if (knock) kr = Math.min(kr + k.retardStep, k.maxRetard);
+      else if (adv > 0) {
+        // knock-limited / MBT spark search: advance while knock-free and the burn is later
+        // than the MBT phasing (CA50 ≈ 8° after TDC, Heywood ch. 9.2); past MBT back slowly
+        const ca50 = c.ca50 * this.sim.geo.k;
+        // (without knock never later than the spark table)
+        if (Number.isFinite(ca50) && ca50 < mbt - 1) kr = kr < 0 ? Math.min(kr + 0.5 * k.recoveryRate * dt, 0) : Math.max(kr - k.recoveryRate * dt, 0);
+        else if (!Number.isFinite(ca50) || ca50 > mbt) kr = Math.max(kr - k.recoveryRate * dt, -adv);
+        else if (kr > 0) kr = Math.max(kr - k.recoveryRate * dt, 0);
+      } else kr = Math.max(kr - k.recoveryRate * dt, 0);
+      this.benchKr[i] = kr;
     }
     this.sim.setSparkTrim(this.benchKr.map((x) => -x));
   }
@@ -838,6 +871,13 @@ export class DynoSim {
   /** "Spielwiese" trims (live): bench set points or ECU outputs */
   private setPlay(p: PlayTrim) {
     this.play = p.enabled ? { ...p } : { ...NO_PLAY };
+    // nitrous bottle: (re)filled at the start, on a new size and on "refill"
+    const cap = Math.max(p.n2oBottle ?? 4.5, 0.5);
+    const key = `${cap}|${p.n2oFill ?? 0}`;
+    if (p.enabled && (p.n2o ?? 0) > 0 && (!this.bottle || key !== this.bottleKey)) {
+      this.bottle = new N2oBottle(cap, (p.n2oHeater ?? true) ? N2O_HEATER_T : this.op.ambient.T);
+      this.bottleKey = key;
+    }
     if (this.harness) this.harness.trim = { fuel: 1 + this.play.fuel / 100, spark: this.play.spark, boostKpa: this.play.boost * 100 };
   }
 
@@ -859,6 +899,8 @@ export class DynoSim {
   /** "Spielwiese" water / water–methanol / nitrous for this cycle (nitrous armed at WOT above n2oRpm) */
   private n2oUsed = 0;
   private n2oOn = false;
+  private bottle: N2oBottle | null = null;
+  private bottleKey = '';
 
   private auxInjection(rpm: number) {
     const p = this.play;
@@ -870,11 +912,14 @@ export class DynoSim {
     const pedal = this.input;
     // hysteresis: armed at ≥ 90 % input and n ≥ n2oRpm, off below 85 % or 100 1/min under
     const lim = p.n2oRpm ?? 3000;
-    this.n2oOn = (p.n2o ?? 0) > 0 && (this.n2oOn ? pedal >= 0.85 && rpm >= lim - 100 : pedal >= 0.9 && rpm >= lim);
+    const b = this.bottle;
+    this.n2oOn = (p.n2o ?? 0) > 0 && !!b && !b.empty && (this.n2oOn ? pedal >= 0.85 && rpm >= lim - 100 : pedal >= 0.9 && rpm >= lim);
+    // jet flow from the bottle pressure against the port pressure
+    const pPort = this.last ? this.last.pPlenumMean : this.op.ambient.p;
     return {
       water: (p.water ?? 0) / 100 + wmi / 2,
       methanol: wmi / 2,
-      n2o: this.n2oOn ? (p.n2o ?? 0) * N2O_PER_PS : 0,
+      n2o: this.n2oOn && b ? b.flow((p.n2o ?? 0) * N2O_PER_PS, pPort) : 0,
       n2oWet: !p.n2oDry,
     };
   }
@@ -1453,6 +1498,7 @@ export class DynoSim {
     this.sim.setAux(this.auxInjection(rpmE));
     const r = this.sim.runCycle(false);
     if (r.aux) this.n2oUsed += r.aux.n2o * kMul;
+    if (this.bottle) this.bottle.step(r.aux ? r.aux.n2o * kMul : 0, (kMul * 60 * this.rpc) / Math.max(rpmE, 50), this.op.ambient.T, this.play.n2oHeater ?? true);
     this.last = r;
     this.benchKnockStep(r, (kMul * 60 * this.rpc) / Math.max(rpmE, 50));
     // damage: component loads of this cycle; leaks/seized rotors act from the next cycle on
@@ -1676,6 +1722,9 @@ export class DynoSim {
       waterFlow: r && r.aux ? (r.aux.water + r.aux.methanol) * (rpmTrue / (60 * this.rpc)) * 3600 : 0,
       n2oFlow: r && r.aux ? r.aux.n2o * (rpmTrue / (60 * this.rpc)) * 60 : 0,
       n2oUsed: this.n2oUsed,
+      n2oBottle: this.bottle ? this.bottle.m : NaN,
+      n2oPressure: this.bottle ? this.bottle.pressure / 1e5 : NaN,
+      n2oBottleT: this.bottle ? this.bottle.T - 273.15 : NaN,
       bsfc: r ? r.bsfc : NaN,
       volEff: r ? r.volEff : NaN,
       pMax: r ? r.pMax / 1e5 : NaN,

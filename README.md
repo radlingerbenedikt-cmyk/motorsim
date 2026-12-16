@@ -361,7 +361,19 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     Lachgas-Sauerstoff beim eingestellten λ dazu, „trocken“ nicht (der Motor magert ab). Das N₂O-Gas
     verdrängt einen Teil der Luft. Beispiel K20A2 6000 1/min: 1 kg/min +45 PS, 2 kg/min +89 PS bei
     gleichem λ, Spitzendruck 64 → 90 bar.
-  - Kanäle: Wasser-/Methanol-Einspritzung [kg/h], Lachgas [kg/min], Lachgas verbraucht [kg].
+  - **Lachgas-Flasche** (1,1 / 2,3 / 4,5 / 6,8 kg): flüssiges N₂O unter seinem Dampfdruck (ESDU 91022:
+    50,5 bar bei 20 °C, 63 bar bei 29 °C). Die Düse ist für 900 psi (62 bar) bemessen, der Durchfluss geht mit
+    √Δp. Beim Schuss verdampft in der Flasche Lachgas nach – sie kühlt ab, Druck und Schub fallen
+    (4,5 kg, 100 PS, 10 s ohne Heizung: ≈ −7 bar). Die Flaschenheizung (400 W, 29 °C) holt das zwischen den
+    Läufen wieder auf. Bei ≈ 4 % Rest ist die Flüssigkeit verbraucht: Flasche leer, Schub aus. „Flasche
+    füllen“ setzt sie zurück; die Box zeigt Inhalt, Druck, Temperatur und die Vollgas-Sekunden je Füllung.
+  - **Klopfabstand nutzen** (Schalter, ohne ECU mit Prüfstands-Klopfregelung; einstellbar auch in der
+    Klopfregelung): Der Prüfstand stellt die Zündung ohne Klopfen über die Kennlinie hinaus vor (max. +10°),
+    bis es klopft oder bis zum besten Drehmoment (MBT, CA50 ≈ 8° n.OT). Grüne Balken in der Klopfanzeige.
+    N55 bei 4000 1/min Volllast: ohne Wasser +1° bis zur Klopfgrenze, mit 30 % Wasser +3,5° (450 → 455 Nm,
+    Abgas −35 K). Der große Leistungsgewinn mit Wasser kommt in der Praxis über mehr Ladedruck.
+  - Kanäle: Wasser-/Methanol-Einspritzung [kg/h], Lachgas [kg/min], Lachgas verbraucht [kg], Flascheninhalt,
+    -druck und -temperatur.
 - **Dashboard** (Reiter): frei zusammenstellbares 12-Spalten-Raster für große und breite Bildschirme
   (Vollbild-Taste). Auf dem Handy werden die Widgets zweispaltig gestapelt.
   - Widgets: Rundinstrument und Digitalanzeige je Messkanal, Zeitverlauf (bis 5 Kanäle, Zeitfenster
