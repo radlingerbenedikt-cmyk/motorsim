@@ -340,6 +340,19 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
     ≈ 99 °C statt 90 °C; die Rundenzeiten bleiben auf 0,1 s gleich (162,0/157,0 s) – der bessere
     Ladeluftkühler auf den Geraden gleicht die wärmere Ansaugluft weitgehend aus. Spürbar wird der Hitzestau bei
     langsamer Fahrt, im Stand, an heißen Tagen und bei langen Läufen mit Zeitraffer.
+  - **Wetter / Höhe** (Vorlagen in der Streckenfahrt): Normal, Hitze 38 °C, Kalt 2 °C, 1000/2000/3000 m
+    mit dem Luftdruck der Normatmosphäre. Wirkt auf Füllung, Klopfen, Turbolader, Luftwiderstand und
+    Reifen.
+  - **Reifen**: Straßen-, Sport-, Semi-Slick- und Slick-Reifen mit Arbeitsfenster (60/80/90/100 °C). Der
+    Reibwert fällt außerhalb des Fensters (kalte Slicks bis −40 %). Laufflächentemperatur aus Schlupf in
+    Antrieb, Bremse und Kurve gegen die Fahrtwindkühlung; Start vorgewärmt oder mit Umgebungstemperatur.
+    Der Fahrer passt Kurven- und Bremspunkte dem aktuellen Grip an.
+  - **Traktions- / Launch Control** (Standard an): Antriebskraft am Haftungsmaximum. Aus: Zu viel Moment
+    lässt die Räder durchdrehen (Gleitreibung ≈ 80 % der Haftung, Motor dreht ≈ 15 % hoch, Reifen heizen).
+    Kanäle: Reifentemperatur, Reibwert μ, durchdrehende Räder. M2, 1/4 Meile: mit Launch Control 60 ft
+    2,39 s / 12,64 s; ohne 2,66 s / 13,22 s; mit kalten Reifen (28 °C) 2,63 s / 13,33 s.
+  - **Zeitzettel A/B**: Im Ergebnis eines Drag-Laufs einen gespeicherten Lauf als B wählen – Zeiten,
+    Geschwindigkeiten und Differenz je Marke (grün = A schneller).
   - **Drag Race** 1/8, 1/4 und 1/2 Meile: stehender Start mit Launch-Drehzahl, Vollgas. Der **Zeitzettel**
     zeigt 60 ft, 330 ft, 1/8 Meile, 1000 ft, 1/4 Meile und 1/2 Meile mit Zeit und Geschwindigkeit
     (innerhalb des Zeitschritts interpoliert). M2 im Sportcoupé: 60 ft 2,39 s, 1/8 Meile 8,44 s bei
@@ -472,7 +485,7 @@ Alle physikalischen Annahmen mit Formeln und Quellen: [`docs/physik-annahmen.md`
   Simulationszeit dauert also etwa 30 s. Eine Portierung des Gasnetz-Kerns nach Rust/WASM ist für die
   Desktop-Version (Tauri) vorgesehen.
 - Streckenfahrt: Längsdynamik ohne Abtrieb; Kurven über die Kurvengeschwindigkeit √(μ·g·R), ohne Querdynamik
-  (kein kombinierter Schlupf beim Bremsen in die Kurve, keine Reifentemperatur), kein Kupplungsverschleiß. Die
+  (kein kombinierter Schlupf beim Bremsen in die Kurve; Reifentemperatur als eine Laufflächentemperatur), kein Kupplungsverschleiß. Die
   Mechanik läuft mit dem Sim-Faktor des Motors – eine Runde Grand-Prix-Kurs dauert auch mit „Sehr schnell“
   einige Minuten Rechenzeit; der Zeitraffer beschleunigt nur Temperaturen und Verschleiß.
 - Prüfstand: Innerhalb eines Arbeitsspiels ist die Drehzahl konstant (Drehschwingungen und Zwei-Massen-Schwungrad

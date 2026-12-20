@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { defaultEngine, defaultOperatingPoint } from '../engine/config';
 import { EngineSim, N2O_DECOMP, probeH, probeReading, type AuxInjection, type EngineResult } from '../engine/engineSim';
 import { defaultDynoConfig, N2O_PER_PS, runDynoTest } from '../dyno/dynoSim';
-import { defaultRoad, ROAD_PRESETS, RoadVehicle, TIMESLIP_MARKS } from '../dyno/road';
+import { defaultRoad, ROAD_PRESETS, RoadVehicle, TIMESLIP_MARKS, tyreGripFactor } from '../dyno/road';
 import { DEFAULT_VEHICLE } from '../dyno/vehicle';
 import { N2O_P_REF, N2oBottle, n2oLatentHeat, n2oVapourPressure } from '../dyno/nitrous';
 
@@ -222,5 +222,46 @@ describe('nitrous bottle', () => {
     expect(b.empty).toBe(true);
     expect(b.flow(2.2 / 60, 1e5)).toBe(0);
     expect(b.m).toBeCloseTo(0.04 * 4.5, 1);
+  });
+});
+
+describe('tyres: temperature, grip, wheelspin', () => {
+  it('grip peaks in the working window; cold slicks lose much more than street tyres', () => {
+    expect(tyreGripFactor('slick', 373.15)).toBeCloseTo(1, 9);
+    expect(tyreGripFactor('slick', 298.15)).toBeCloseTo(0.6, 2);
+    expect(tyreGripFactor('street', 298.15)).toBeGreaterThan(0.9);
+    expect(tyreGripFactor('sport', 400)).toBeLessThan(1);
+  });
+
+  const launch = (tc: boolean, warm: boolean, T = 600) => {
+    const p = ROAD_PRESETS.find((x) => x.id === 'drag8')!;
+    const road = { ...defaultRoad(), ...p.road, tractionControl: tc, tyreWarm: warm };
+    const rv = new RoadVehicle(road, { ...DEFAULT_VEHICLE }, 0.15, 7000, 1.2, 293.15);
+    let rpm = 3000;
+    let spun = false;
+    for (let t = 0; t < 30; t += 0.005) {
+      const c = rv.step(0.005, T * rv.pedal, rpm);
+      rpm = c.rpm;
+      spun ||= rv.wheelspin;
+      if (c.finished) break;
+    }
+    return { rv, spun, s: rv.summary(1, 745) };
+  };
+
+  it('without traction control the wheels spin: slower 60 ft, hotter tyres', () => {
+    const on = launch(true, true);
+    const off = launch(false, true);
+    expect(on.spun).toBe(false);
+    expect(off.spun).toBe(true);
+    expect(off.s.timeslip[0].t).toBeGreaterThan(on.s.timeslip[0].t + 0.05);
+    expect(off.s.tyreTmax!).toBeGreaterThan(on.s.tyreTmax!);
+  });
+
+  it('cold tyres start at ambient, warm up and give less grip at first', () => {
+    const cold = launch(true, false);
+    const warm = launch(true, true);
+    expect(cold.s.tyreTmax!).toBeGreaterThan(20);
+    expect(cold.rv.tyreT).toBeGreaterThan(293.15);
+    expect(cold.s.timeslip[0].t).toBeGreaterThan(warm.s.timeslip[0].t);
   });
 });

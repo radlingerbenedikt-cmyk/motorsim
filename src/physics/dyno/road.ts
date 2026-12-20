@@ -92,7 +92,50 @@ export interface RoadInput {
    * Off: the dyno's conditioning unit and fan as on the bench.
    */
   ramAir?: boolean;
+  /** tyre compound (grip window), default 'sport' */
+  tyre?: TyreKind;
+  /** tyres pre-heated to their working temperature (tyre warmers / out-lap), default on */
+  tyreWarm?: boolean;
+  /**
+   * traction control / launch control (default on): the drive force is held at the
+   * peak grip. Off: excess torque spins the wheels – sliding friction ≈ 80 % of the
+   * peak, the engine flares and the tyres heat up.
+   */
+  tractionControl?: boolean;
 }
+
+export type TyreKind = 'street' | 'sport' | 'semi' | 'slick';
+
+/**
+ * Tyre grip over the tread temperature: μ = μ_ref·(1 − k·min(((T − T_opt)/ΔT)², 1)).
+ * Rubber friction peaks in a temperature window (viscoelastic loss maximum, Persson;
+ * Pacejka "Tyre and Vehicle Dynamics" ch. 1); race compounds have a narrower, hotter
+ * window and lose much more grip when cold.
+ */
+export const TYRES: Record<TyreKind, { name: string; Topt: number; width: number; k: number }> = {
+  street: { name: 'Straßenreifen', Topt: 333.15, width: 50, k: 0.08 },
+  sport: { name: 'Sportreifen (UHP)', Topt: 353.15, width: 45, k: 0.15 },
+  semi: { name: 'Semi-Slick', Topt: 363.15, width: 40, k: 0.25 },
+  slick: { name: 'Slick', Topt: 373.15, width: 35, k: 0.4 },
+};
+
+export function tyreGripFactor(kind: TyreKind, T: number): number {
+  const t = TYRES[kind];
+  const x = (T - t.Topt) / t.width;
+  return 1 - t.k * Math.min(x * x, 1);
+}
+
+/**
+ * Lumped tread temperature of the four tyres:
+ *   C·dT/dt = s·(|F_x| + |F_y|)·v + F_x,spin·v_slip − hA(v)·(T − T_amb)
+ * s ≈ 0.03 (share of the tyre force × speed dissipated by slip and hysteresis), C ≈ 25 kJ/K
+ * (tread layers of four tyres), hA = 40·(1 + 0.12·v) W/K (forced convection) – warm-up in
+ * about one lap, ≈ 70–90 °C on a track (pyrometer values of sport tyres).
+ */
+const TYRE_C = 25e3;
+const TYRE_S = 0.03;
+/** sliding friction / peak friction of a spinning tyre */
+const MU_SLIDE = 0.8;
 
 const seg = (length: number, grade: number, vmax: number, name?: string): RoadSegment => ({ length, grade, vmax, name });
 /** corner of radius R [m] */
@@ -224,7 +267,7 @@ export const ROAD_PRESETS: { id: string; name: string; text: string; road: Omit<
 
 export function defaultRoad(): RoadInput {
   const p = ROAD_PRESETS[0].road;
-  return { ...p, segments: p.segments.map((s) => ({ ...s })), cdA: 0.65, pedalMax: 100, brakeDecel: 10, shiftRpm: 0, launchRpm: 0, shiftTime: 0.45, powershift: false, calcSpeed: 1, ramAir: true };
+  return { ...p, segments: p.segments.map((s) => ({ ...s })), cdA: 0.65, pedalMax: 100, brakeDecel: 10, shiftRpm: 0, launchRpm: 0, shiftTime: 0.45, powershift: false, calcSpeed: 1, ramAir: true, tyre: 'sport', tyreWarm: true, tractionControl: true };
 }
 
 /** speed limit of a segment for a tyre grip μ [m/s] (Infinity: none) */
@@ -235,9 +278,8 @@ export function segmentLimit(s: RoadSegment, mu: number): number {
 }
 
 /** maximum traction force with dynamic axle-load shift [N] */
-export function tractionLimit(veh: VehicleInput): number {
+export function tractionLimit(veh: VehicleInput, mu = veh.mu): number {
   const m = veh.mass;
-  const mu = veh.mu;
   const drive = veh.drive ?? (veh.drivenAxleShare >= 0.99 ? 'awd' : 'fwd');
   if (drive === 'awd') return mu * m * G;
   const hl = veh.cgRatio ?? 0.2;
@@ -290,6 +332,8 @@ export interface RoadSummary {
   timeslip: { label: string; dist: number; t: number; v: number }[];
   /** top-speed run: speed reached, gear, engine speed, limit and equilibrium estimate */
   vmaxRun: { v: number; gear: number; rpm: number; limit: 'drag' | 'rpm'; vEq: number } | null;
+  /** highest tyre tread temperature [°C] */
+  tyreTmax?: number;
 }
 
 /** drag-race marks [m] (60 ft … 1/2 mile) */
@@ -358,13 +402,24 @@ export class RoadVehicle {
   readonly veh: VehicleInput;
   private Je: number;
   private readonly rho: number;
+  /** tread temperature [K] */
+  tyreT: number;
+  private readonly Tamb: number;
+  /** wheels spinning (no traction control) and the flare of the engine speed [-] */
+  wheelspin = false;
+  private spinSlip = 0;
+  tyreTmax = 0;
   /**
    * @param Je engine inertia (crank + flywheel) [kg m²]
    * @param redline highest permissible engine speed (redline or ECU limiter) [1/min]
    * @param rho air density [kg/m³]
+   * @param Tamb ambient temperature [K] (tyres)
    */
-  constructor(road: RoadInput, veh: VehicleInput, Je: number, redline: number, rho: number) {
+  constructor(road: RoadInput, veh: VehicleInput, Je: number, redline: number, rho: number, Tamb = 298.15) {
     this.road = road;
+    this.Tamb = Tamb;
+    this.tyreT = road.tyreWarm === false ? Tamb : TYRES[road.tyre ?? 'sport'].Topt;
+    this.tyreTmax = this.tyreT;
     this.veh = veh;
     this.Je = Je;
     this.rho = rho;
@@ -407,9 +462,14 @@ export class RoadVehicle {
     return this.road.laps > 0 && this.lap >= this.road.laps;
   }
 
+  /** tyre–road friction coefficient at the current tread temperature [-] */
+  get mu(): number {
+    return this.veh.mu * tyreGripFactor(this.road.tyre ?? 'sport', this.tyreT);
+  }
+
   /** braking deceleration: the driver's, limited by the tyre grip [m/s²] */
   get brakeDecel(): number {
-    return Math.max(Math.min(this.road.brakeDecel, this.veh.mu * G), 0.5);
+    return Math.max(Math.min(this.road.brakeDecel, this.mu * G), 0.5);
   }
 
   /** steady driving: no shift, launch, pedal or brake change in the last 0.3 s */
@@ -420,7 +480,7 @@ export class RoadVehicle {
   /** speed limit the driver aims for now [m/s] (Infinity: none), brake if needed */
   private driverTarget(): { vLim: number; brakeNow: boolean } {
     const a = this.brakeDecel;
-    const mu = this.veh.mu;
+    const mu = this.mu;
     const segs = this.road.segments;
     const cur = this.segmentAt(this.x);
     let vLim = segmentLimit(cur.seg, mu);
@@ -489,7 +549,8 @@ export class RoadVehicle {
     // ---- gear selection ----
     const nG = veh.gears.length;
     if (this.state === 'drive' && this.sinceShift > 0.4) {
-      const rpmNow = this.rpmAt(this.v);
+      // engine speed incl. the flare of spinning wheels
+      const rpmNow = this.rpmAt(this.v) * (1 + this.spinSlip);
       if (rpmNow >= this.shiftRpm && this.gear < nG && pedal > 0.05) this.startShift(this.gear + 1, rpmEngine);
       // downshift while braking only as far as the lower gear stays below ≈ 78 % of the shift
       // speed (driver picks the corner gear, no 1st-gear hairpins at the limiter)
@@ -506,7 +567,16 @@ export class RoadVehicle {
     const Fgrade = m * G * Math.sin(alpha);
     const Fdl = dragTorque(veh, ww) / r;
     const Fbrake = brake * m * this.brakeDecel;
-    const Ftrac = tractionLimit(veh);
+    const Ftrac = tractionLimit(veh, this.mu);
+    const tc = this.road.tractionControl !== false;
+    let spin = false;
+    // drive force through the tyres: traction control holds the peak, else the wheels spin
+    const tyreForce = (demand: number) => {
+      if (demand <= Ftrac) return demand;
+      if (tc) return Ftrac;
+      spin = true;
+      return MU_SLIDE * Ftrac;
+    };
     let rpmSet: number;
     let rpmRate: number;
     let Fdrive = 0;
@@ -517,7 +587,7 @@ export class RoadVehicle {
       // clutch slips at the launch speed and passes the engine torque on
       pedal = this.road.pedalMax / 100;
       if (brake > 0) pedal = 0;
-      Fdrive = Math.min((this.eta * this.ratio(1) * Math.max(Te, 0)) / r, Ftrac);
+      Fdrive = tyreForce((this.eta * this.ratio(1) * Math.max(Te, 0)) / r);
       this.gear = 1;
       rpmSet = Math.max(this.launchRpm, this.rpmAt(this.v, 1));
       rpmRate = 0;
@@ -530,17 +600,30 @@ export class RoadVehicle {
       if (this.road.powershift) {
         // torque handover: the slipping clutch of the new gear carries the engine torque
         if (brake > 0) pedal = this.shiftDown ? 0.2 : 0;
-        Fdrive = Math.min((c * i * Te) / r, Ftrac);
+        Fdrive = tyreForce((c * i * Te) / r);
       } else {
         // manual: clutch open; upshift off the pedal, downshift with a blip for rev-matching
         pedal = this.shiftDown ? 0.35 : 0;
       }
     } else {
-      Fdrive = (c * i * Te) / r;
-      if (Fdrive > Ftrac) Fdrive = Ftrac;
+      Fdrive = tyreForce((c * i * Te) / r);
       mRed += ((this.Je + veh.inputJ) * c * i * i) / (r * r);
       rpmSet = this.rpmAt(this.v);
       rpmRate = 0;
+    }
+    // wheelspin: the engine flares above the road speed (≈ 15 % slip), the tyres heat up
+    this.wheelspin = spin;
+    this.spinSlip += ((spin ? 0.15 : 0) - this.spinSlip) * Math.min(8 * h, 1);
+    // (the engine limiter caps the flare)
+    if (this.state === 'drive' && this.spinSlip > 1e-3) rpmSet = Math.min(rpmSet * (1 + this.spinSlip), Math.max(this.redline, rpmSet));
+    {
+      const seg = this.segmentAt(this.x).seg;
+      const Flat = seg.radius && seg.radius > 0 ? (m * this.v * this.v) / seg.radius : 0;
+      const vSlip = this.spinSlip * Math.max(this.v, 10);
+      const Pin = TYRE_S * (Math.abs(Fdrive) + Fbrake + Flat) * this.v + Math.max(Fdrive, 0) * vSlip;
+      const hA = 40 * (1 + 0.12 * this.v);
+      this.tyreT += ((Pin - hA * (this.tyreT - this.Tamb)) / TYRE_C) * h;
+      if (this.tyreT > this.tyreTmax) this.tyreTmax = this.tyreT;
     }
     const F = Fdrive - Fair - Froll - Fgrade - Fdl - Fbrake;
     let a = F / mRed;
@@ -644,6 +727,7 @@ export class RoadVehicle {
       timeLapse,
       timeslip: TIMESLIP_MARKS.map((m, k) => ({ ...m, t: this.slip[k].t, v: this.slip[k].v })),
       vmaxRun: this.vmaxDone,
+      tyreTmax: this.tyreTmax - 273.15,
     };
   }
 }
@@ -653,33 +737,33 @@ export class RoadVehicle {
  * ratios, final drive, tyre radius, mass with driver, axle load, tyre grip, centre of
  * gravity, drag area and gearbox type.
  */
-export const ROAD_VEHICLES: { id: string; name: string; cdA: number; vehicle: Partial<VehicleInput>; road: Pick<RoadInput, 'powershift' | 'shiftTime' | 'brakeDecel'> }[] = [
+export const ROAD_VEHICLES: { id: string; name: string; cdA: number; vehicle: Partial<VehicleInput>; road: Pick<RoadInput, 'powershift' | 'shiftTime' | 'brakeDecel' | 'tyre'> }[] = [
   {
     id: 'compact',
     name: 'Kompaktwagen, Frontantrieb, 6-Gang Hand (1250 kg)',
     cdA: 0.65,
     vehicle: { gears: [3.36, 2.1, 1.48, 1.16, 0.94, 0.78], finalDrive: 4.39, wheelRadius: 0.305, mass: 1250, drivenAxleShare: 0.6, mu: 1.0, drive: 'fwd', cgRatio: 0.21 },
-    road: { powershift: false, shiftTime: 0.45, brakeDecel: 9 },
+    road: { powershift: false, shiftTime: 0.45, brakeDecel: 9, tyre: 'street' },
   },
   {
     id: 'sport',
     name: 'Sportcoupé, Heckantrieb, 7-Gang-DKG (1600 kg)',
     cdA: 0.72,
     vehicle: { gears: [4.81, 2.59, 1.7, 1.28, 1.0, 0.84, 0.67], finalDrive: 3.46, wheelRadius: 0.335, mass: 1600, drivenAxleShare: 0.52, mu: 1.15, drive: 'rwd', cgRatio: 0.18 },
-    road: { powershift: true, shiftTime: 0.12, brakeDecel: 11 },
+    road: { powershift: true, shiftTime: 0.12, brakeDecel: 11, tyre: 'sport' },
   },
   {
     id: 'saloon',
     name: 'Reiselimousine, Allrad, 8-Gang-Automatik (1850 kg)',
     cdA: 0.68,
     vehicle: { gears: [5.0, 3.2, 2.14, 1.72, 1.31, 1.0, 0.82, 0.64], finalDrive: 3.15, wheelRadius: 0.34, mass: 1850, drivenAxleShare: 1.0, mu: 1.0, drive: 'awd', cgRatio: 0.2 },
-    road: { powershift: true, shiftTime: 0.25, brakeDecel: 9.5 },
+    road: { powershift: true, shiftTime: 0.25, brakeDecel: 9.5, tyre: 'sport' },
   },
   {
     id: 'formula',
     name: 'Formelwagen (ohne Abtrieb), 7-Gang sequenziell (620 kg)',
     cdA: 1.1,
     vehicle: { gears: [5.9, 4.3, 3.4, 2.75, 2.3, 2.0, 1.79], finalDrive: 4.0, wheelRadius: 0.33, mass: 620, drivenAxleShare: 0.55, mu: 1.7, drive: 'rwd', cgRatio: 0.11 },
-    road: { powershift: false, shiftTime: 0.05, brakeDecel: 16 },
+    road: { powershift: false, shiftTime: 0.05, brakeDecel: 16, tyre: 'slick' },
   },
 ];

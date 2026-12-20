@@ -476,6 +476,9 @@ export const DYNO_CHANNELS = [
   { key: 'roadGrade', label: 'Steigung', unit: '%' },
   { key: 'roadBrake', label: 'Fahrzeugbremse', unit: '%' },
   { key: 'roadLap', label: 'Runde', unit: '-' },
+  { key: 'tyreTemp', label: 'Reifentemperatur (Lauffläche)', unit: '°C' },
+  { key: 'tyreGrip', label: 'Reibwert Reifen μ', unit: '-' },
+  { key: 'wheelspin', label: 'Durchdrehende Räder', unit: '-' },
 ] as const;
 
 export type DynoChannel = (typeof DYNO_CHANNELS)[number]['key'];
@@ -733,7 +736,7 @@ export class DynoSim {
       // automatic shift speed: just below the redline, or below the ECU's soft limiter
       const lim = this.harness ? Math.min(engineRedline(cfg), this.harness.ecu.cfg.limiter.soft - 100) : engineRedline(cfg);
       const rho = op.ambient.p / (287.05 * op.ambient.T);
-      this.road = new RoadVehicle(T.road, dyno.vehicle, this.Je, lim, rho);
+      this.road = new RoadVehicle(T.road, dyno.vehicle, this.Je, lim, rho, op.ambient.T);
     }
     this.setPlay(dyno.play ?? NO_PLAY);
     const geo = makeGeometry(cfg.geometry);
@@ -1857,6 +1860,9 @@ export class DynoSim {
       roadGrade: this.road ? this.road.grade : NaN,
       roadBrake: this.road ? this.road.brake * 100 : NaN,
       roadLap: this.road ? this.road.lap + 1 : NaN,
+      tyreTemp: this.road ? this.road.tyreT - 273.15 : NaN,
+      tyreGrip: this.road ? this.road.mu : NaN,
+      wheelspin: this.road ? (this.road.wheelspin ? 1 : 0) : NaN,
     };
     for (const c of DYNO_CHANNELS) this.samples[c.key].push(s[c.key]);
     if (this.inMeasureWindow() && this.dyno.test.mode === 'mapgrid' && r) {

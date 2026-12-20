@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../../state/store';
-import { defaultRoad, elevationProfile, ROAD_PRESETS, ROAD_VEHICLES, routeLength, segmentLimit, tractionLimit, type RoadInput, type RoadSegment, type RoadSummary } from '../../physics/dyno/road';
+import { defaultRoad, elevationProfile, ROAD_PRESETS, ROAD_VEHICLES, routeLength, segmentLimit, tractionLimit, TYRES, type RoadInput, type RoadSegment, type RoadSummary, type TyreKind } from '../../physics/dyno/road';
 import type { VehicleInput } from '../../physics/dyno/vehicle';
 import { Tip } from './Tip';
 
@@ -63,8 +63,18 @@ export function ElevationProfile({ road, pos, height = 70 }: { road: RoadInput; 
 }
 
 /** setup of the road / track simulation: route, driver, vehicle */
+/** weather / altitude presets: pressure from the standard atmosphere, p = 101325·(1 − 2.2558e-5·h)^5.2559 */
+const WEATHER: { id: string; name: string; h: number; T: number; rh: number }[] = [
+  { id: 'std', name: 'Normal: 25 °C, Meereshöhe', h: 0, T: 25, rh: 0.5 },
+  { id: 'hot', name: 'Hitze: 38 °C, Meereshöhe', h: 0, T: 38, rh: 0.3 },
+  { id: 'cold', name: 'Kalt: 2 °C, Meereshöhe', h: 0, T: 2, rh: 0.8 },
+  { id: 'h1000', name: 'Mittelgebirge: 1000 m, 18 °C', h: 1000, T: 18, rh: 0.5 },
+  { id: 'h2000', name: 'Alpenpass: 2000 m, 12 °C', h: 2000, T: 12, rh: 0.5 },
+  { id: 'h3000', name: 'Hochgebirge: 3000 m, 5 °C', h: 3000, T: 5, rh: 0.4 },
+];
+
 export function RoadEditor() {
-  const { dyno, set } = useStore();
+  const { dyno, set, op } = useStore();
   const R = dyno.test.road ?? defaultRoad();
   const V = dyno.vehicle;
   const upd = (r: RoadInput) => set({ dyno: { ...dyno, test: { ...dyno.test, road: r } } });
@@ -113,6 +123,28 @@ export function RoadEditor() {
           <option value={0}>Exakt (jedes Arbeitsspiel)</option>
           <option value={1}>Schnell (≈ 2–3×)</option>
           <option value={2}>Sehr schnell (≈ 4–6×)</option>
+        </select>
+      </label>
+      <label className="flex items-center justify-between gap-2 py-0.5">
+        <span className="flex items-center gap-1">
+          Wetter / Höhe
+          <Tip text="Setzt Luftdruck, Temperatur und Feuchte der Umgebung (Seitenmenü „Betriebspunkt“). Dünnere Luft: weniger Füllung beim Sauger (≈ −11 % je 1000 m), der Turbo gleicht bis zu seiner Grenze aus (höhere Laderdrehzahl), weniger Luftwiderstand – höhere Vmax. Hitze: weniger Füllung, mehr Klopfen, Hitzestau." />
+        </span>
+        <select
+          className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5"
+          value={WEATHER.find((w) => Math.abs(op.ambient.T - 273.15 - w.T) < 0.01 && Math.abs(op.ambient.p - 101325 * Math.pow(1 - 2.2558e-5 * w.h, 5.2559)) < 50)?.id ?? ''}
+          onChange={(e) => {
+            const w = WEATHER.find((x) => x.id === e.target.value);
+            if (w) set({ op: { ...op, ambient: { p: Math.round(101325 * Math.pow(1 - 2.2558e-5 * w.h, 5.2559)), T: w.T + 273.15, rh: w.rh } } });
+          }}
+          data-testid="road-weather"
+        >
+          <option value="">eigene: {(op.ambient.p / 100).toFixed(0)} hPa, {(op.ambient.T - 273.15).toFixed(0)} °C</option>
+          {WEATHER.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
         </select>
       </label>
       <label className="flex items-center gap-2 py-0.5">
@@ -257,6 +289,28 @@ export function RoadEditor() {
             </select>
           </label>
           <label className="flex items-center justify-between gap-2 py-0.5">
+            <span className="flex items-center gap-1">
+              Reifen
+              <Tip text="Der Reibwert hängt von der Laufflächentemperatur ab: Straßenreifen arbeiten breit um 60 °C, Sportreifen um 80 °C, Semi-Slicks um 90 °C, Slicks um 100 °C – kalte Slicks haben bis zu 40 % weniger Grip. Die Reifen heizen sich durch Schlupf in Antrieb, Bremse und Kurve auf und werden vom Fahrtwind gekühlt. Der Fahrer passt Kurven- und Bremspunkte dem aktuellen Grip an." />
+            </span>
+            <select className="rounded border border-slate-600 bg-slate-800 px-1 py-0.5" value={R.tyre ?? 'sport'} onChange={(e) => setR('tyre', e.target.value as TyreKind)} data-testid="road-tyre">
+              {(Object.keys(TYRES) as TyreKind[]).map((k) => (
+                <option key={k} value={k}>
+                  {TYRES[k].name} ({(TYRES[k].Topt - 273.15).toFixed(0)} °C)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 py-0.5">
+            <input type="checkbox" checked={R.tyreWarm !== false} onChange={(e) => setR('tyreWarm', e.target.checked)} data-testid="road-tyre-warm" />
+            Reifen vorgewärmt (sonst Start mit Umgebungstemperatur)
+          </label>
+          <label className="flex items-center gap-2 py-0.5">
+            <input type="checkbox" checked={R.tractionControl !== false} onChange={(e) => setR('tractionControl', e.target.checked)} data-testid="road-tc" />
+            Traktions- / Launch Control
+            <Tip text="An: Die Antriebskraft wird am Haftungsmaximum gehalten (Launch Control beim Start, Traktionskontrolle beim Beschleunigen). Aus: Zu viel Moment lässt die Räder durchdrehen – Gleitreibung nur ≈ 80 % der Haftung, der Motor dreht hoch, die Reifen werden heiß. Beim Drag-Start kostet das Zehntel." />
+          </label>
+          <label className="flex items-center justify-between gap-2 py-0.5">
             Gänge
             <input
               className="w-44 rounded border border-slate-600 bg-slate-800 px-1 py-0.5 text-right font-mono"
@@ -351,7 +405,12 @@ const mmss = (s: number) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${(s % 
 
 /** result of a road / track run: lap times, mileage, consumption, acceleration */
 export function RoadResult({ r, wall }: { r: RoadSummary; wall?: number }) {
+  const { runs } = useStore();
+  const [cmpId, setCmpId] = useState('');
   const f = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '–');
+  // saved runs with a time slip (drag strip) for the A/B comparison
+  const slipRuns = runs.filter((x) => x.result.road?.timeslip?.some((m) => Number.isFinite(m.t)));
+  const cmp = slipRuns.find((x) => x.id === cmpId)?.result.road ?? null;
   const best = r.lapTimes.length ? Math.min(...r.lapTimes) : NaN;
   const rows: [string, React.ReactNode][] = [
     ['Strecke', `${r.route} · ${r.laps} Runde(n) · ${f(r.distanceKm, 2)} km gefahren`],
@@ -365,6 +424,7 @@ export function RoadResult({ r, wall }: { r: RoadSummary; wall?: number }) {
     ['Beschleunigung', `0–100 km/h ${f(r.t100, 2)} s · 0–200 km/h ${f(r.t200, 2)} s · Viertelmeile ${f(r.quarterMile, 2)} s bei ${f(r.quarterMileSpeed, 0)} km/h`],
     ['Verbrauch', `${f(r.fuelL100, 1)} l/100 km · Volllastanteil ${f(r.fullLoadShare * 100, 0)} % · ${r.shifts} Schaltvorgänge`],
   ];
+  if (r.tyreTmax !== undefined && Number.isFinite(r.tyreTmax)) rows.push(['Reifen', `Laufflächentemperatur max. ${f(r.tyreTmax, 0)} °C`]);
   if (r.vmaxRun)
     rows.unshift([
       'Höchstgeschwindigkeit',
@@ -389,20 +449,56 @@ export function RoadResult({ r, wall }: { r: RoadSummary; wall?: number }) {
       </table>
       {(r.timeslip ?? []).some((x) => Number.isFinite(x.t)) && (
         <div data-testid="road-timeslip">
-          <div className="text-[10px] uppercase text-slate-400">Zeitzettel</div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] uppercase text-slate-400">
+            Zeitzettel
+            {slipRuns.length > 0 && (
+              <select className="rounded border border-slate-600 bg-slate-800 px-1 py-0 normal-case" value={cmpId} onChange={(e) => setCmpId(e.target.value)} data-testid="road-timeslip-cmp">
+                <option value="">Vergleich B: gespeicherter Lauf …</option>
+                {slipRuns.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <table className="font-mono">
+            {cmp && (
+              <thead>
+                <tr className="text-[10px] text-slate-400">
+                  <th />
+                  <th className="pr-3 text-right">A (dieser Lauf)</th>
+                  <th className="pr-3 text-right" />
+                  <th className="pr-3 text-right">B</th>
+                  <th className="pr-3 text-right" />
+                  <th className="text-right">A − B</th>
+                </tr>
+              </thead>
+            )}
             <tbody>
               {r.timeslip
-                .filter((x) => Number.isFinite(x.t))
-                .map((x) => (
-                  <tr key={x.label}>
-                    <td className="pr-3 text-slate-400">{x.label}</td>
-                    <td className="pr-3 text-right">{x.t.toFixed(3)} s</td>
-                    <td className="text-right">{x.v.toFixed(1)} km/h</td>
-                  </tr>
-                ))}
+                .filter((x, k) => Number.isFinite(x.t) || (cmp && Number.isFinite(cmp.timeslip[k]?.t)))
+                .map((x) => {
+                  const b = cmp?.timeslip.find((m) => m.label === x.label);
+                  const d = b && Number.isFinite(b.t) && Number.isFinite(x.t) ? x.t - b.t : NaN;
+                  return (
+                    <tr key={x.label}>
+                      <td className="pr-3 text-slate-400">{x.label}</td>
+                      <td className="pr-3 text-right">{Number.isFinite(x.t) ? `${x.t.toFixed(3)} s` : '–'}</td>
+                      <td className="pr-3 text-right">{Number.isFinite(x.v) ? `${x.v.toFixed(1)} km/h` : ''}</td>
+                      {cmp && (
+                        <>
+                          <td className="pr-3 text-right">{b && Number.isFinite(b.t) ? `${b.t.toFixed(3)} s` : '–'}</td>
+                          <td className="pr-3 text-right">{b && Number.isFinite(b.v) ? `${b.v.toFixed(1)} km/h` : ''}</td>
+                          <td className={`text-right ${d < 0 ? 'text-emerald-400' : d > 0 ? 'text-rose-400' : ''}`}>{Number.isFinite(d) ? `${d > 0 ? '+' : ''}${d.toFixed(3)} s` : ''}</td>
+                        </>
+                      )}
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
+          {cmp && <div className="text-[10px] text-slate-400">Grün: A schneller. Lauf speichern („Lauf speichern“ oben), Einstellung ändern (z. B. Lachgas), neu starten und hier vergleichen.</div>}
         </div>
       )}
       {r.lapTimes.length > 0 && (
